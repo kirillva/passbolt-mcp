@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.3
+
+PostgreSQL sinks connect on Windows again:
+
+- sinks: `pg_exec`/`pg_ro` give `psql` the Windows system paths (`SystemRoot`, `windir`,
+  `SystemDrive`, `TEMP`, `TMP`) it needs for name resolution. A scrubbed environment made libpq
+  fail with "Non-recoverable failure in name resolution" on every statement (psql exits 2), which
+  the sink reported as a generic "database connection failed" for a reachable host and a valid
+  credential. Only the non-secret system paths are kept; `PGPASSWORD` and the other `PG*`
+  variables still never reach `psql`.
+
 ## 0.11.2
 
 Windows follow-up for the PostgreSQL sinks:
