@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- sinks: the PostgreSQL executor no longer applies the POSIX world-writable check to `psql`
+  on Windows, where `os.stat` reports `0777` for every file and directory; `pg_exec`/`pg_ro`
+  answered `remote_error` ("psql lives in a world-writable location") for any installed binary.
+  Custody there follows the same `_posix_mode_gate()` seam the web, ssh and android guards use.
+
 ## 0.11.1
 
 Windows follow-ups, and documentation that stops blaming the vault for a local wait:
