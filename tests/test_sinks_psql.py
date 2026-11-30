@@ -192,6 +192,45 @@ def test_psql_path_mode_gate_follows_the_platform(
         psql.psql_path(str(binary))
 
 
+def make_environment(tmp_path: Path) -> dict[str, str]:
+    return psql._environment(
+        passfile=tmp_path / "pgpass",
+        statement_timeout_ms=1000,
+        sslmode="require",
+        sslrootcert=None,
+        appname="passbolt-mcp-pg_ro",
+    )
+
+
+def test_environment_keeps_windows_system_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without SystemRoot/windir, libpq's name resolution fails on Windows and every
+    # connection reads as "database connection failed"; the system paths are the one
+    # part of the caller environment psql needs.
+    monkeypatch.setattr(psql, "_windows_platform", lambda: True)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setenv("windir", r"C:\Windows")
+    monkeypatch.setenv("TEMP", r"C:\Temp")
+    monkeypatch.setenv("PGPASSWORD", "must-not-reach-psql")
+
+    env = make_environment(tmp_path)
+    assert env["SystemRoot"] == r"C:\Windows"
+    assert env["windir"] == r"C:\Windows"
+    assert env["TEMP"] == r"C:\Temp"
+    assert "PGPASSWORD" not in env
+    assert env["PGPASSFILE"] == str(tmp_path / "pgpass")
+
+
+def test_environment_skips_windows_paths_elsewhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(psql, "_windows_platform", lambda: False)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+
+    assert "SystemRoot" not in make_environment(tmp_path)
+
+
 def test_psql_path_unwraps_the_distribution_wrapper(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
