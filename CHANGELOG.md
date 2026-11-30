@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.11.2
+
+Windows follow-up for the PostgreSQL sinks:
 
 - sinks: the PostgreSQL executor no longer applies the POSIX world-writable check to `psql`
   on Windows, where `os.stat` reports `0777` for every file and directory; `pg_exec`/`pg_ro`
