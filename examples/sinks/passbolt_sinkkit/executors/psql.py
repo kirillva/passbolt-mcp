@@ -29,6 +29,17 @@ CONNECT_TIMEOUT_SECONDS = 15
 CLIENT_GRACE_SECONDS = 10
 
 
+def _posix_mode_gate() -> bool:
+    """POSIX mode bits gate the psql binary on Linux; Windows relies on NTFS ACLs.
+
+    ``os.stat`` on Windows maps every file and directory to ``0777`` unless the read-only
+    attribute is set, so the world-writable check would reject any installed psql there.
+    This is a named seam, not a global ``os.name`` check, so the behaviour can be exercised
+    in tests without pretending the whole interpreter is Windows.
+    """
+    return os.name != "nt"
+
+
 def _executable(path: Path) -> Path:
     """Resolve a binary the way the distribution ships it (psql is often a symlink)."""
     try:
@@ -41,7 +52,7 @@ def _executable(path: Path) -> Path:
         raise RemoteFailure("psql is not installed") from exc
     if not stat.S_ISREG(info.st_mode) or not os.access(resolved, os.X_OK):
         raise RemoteFailure("psql is not executable")
-    if info.st_mode & 0o002 or resolved.parent.stat().st_mode & 0o002:
+    if _posix_mode_gate() and (info.st_mode & 0o002 or resolved.parent.stat().st_mode & 0o002):
         raise RemoteFailure("psql lives in a world-writable location")
     return resolved
 

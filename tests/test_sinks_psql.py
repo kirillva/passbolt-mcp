@@ -158,6 +158,9 @@ def test_query_bounds_rows_and_bytes(tmp_path: Path) -> None:
 
 
 def test_psql_path_refuses_unsafe_binaries(tmp_path: Path) -> None:
+    if not psql._posix_mode_gate():
+        pytest.skip("POSIX mode bits and the exec bit do not exist on Windows")
+
     not_executable = tmp_path / "psql"
     not_executable.write_text("#!/bin/sh\n", encoding="utf-8")
     not_executable.chmod(0o600)
@@ -167,11 +170,26 @@ def test_psql_path_refuses_unsafe_binaries(tmp_path: Path) -> None:
     world_writable = tmp_path / "psql-world"
     world_writable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     world_writable.chmod(0o707)
-    with pytest.raises(RemoteFailure):
+    with pytest.raises(RemoteFailure, match="world-writable"):
         psql.psql_path(str(world_writable))
 
     with pytest.raises(RemoteFailure):
         psql.psql_path(str(tmp_path / "missing"))
+
+
+def test_psql_path_mode_gate_follows_the_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = tmp_path / "psql"
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o707)
+
+    monkeypatch.setattr(psql, "_posix_mode_gate", lambda: False)
+    assert psql.psql_path(str(binary)) == str(binary.resolve())
+
+    monkeypatch.setattr(psql, "_posix_mode_gate", lambda: True)
+    with pytest.raises(RemoteFailure, match="world-writable"):
+        psql.psql_path(str(binary))
 
 
 def test_psql_path_unwraps_the_distribution_wrapper(
