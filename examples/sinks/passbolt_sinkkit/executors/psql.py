@@ -139,6 +139,28 @@ def _passfile(directory: Path, target: dict[str, Any], username: str, password: 
     return path
 
 
+def _windows_platform() -> bool:
+    """Named seam so the Windows branch is exercised on any test host."""
+    return os.name == "nt"
+
+
+def _windows_system_variables() -> dict[str, str]:
+    """Winsock needs the system directory to resolve host names on Windows.
+
+    A scrubbed environment makes every psql call fail with "Non-recoverable failure
+    in name resolution" (psql exits with 2, which reads as a connection failure), so
+    the system paths are the one part of the caller environment that must be kept.
+    """
+    if not _windows_platform():
+        return {}
+    kept = {}
+    for name in ("SystemRoot", "windir", "SystemDrive", "TEMP", "TMP"):
+        value = os.environ.get(name)
+        if value:
+            kept[name] = value
+    return kept
+
+
 def _environment(
     *,
     passfile: Path,
@@ -149,6 +171,7 @@ def _environment(
 ) -> dict[str, str]:
     # A fresh dict: PGPASSWORD, PGOPTIONS or PGHOST from the caller never reach psql.
     env = {
+        **_windows_system_variables(),
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
