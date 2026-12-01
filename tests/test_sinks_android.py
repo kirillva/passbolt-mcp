@@ -121,6 +121,8 @@ class FakeDevice:
         self.clicks: list[dict[str, Any]] = []
         self.pressed: list[str] = []
         self.mask_get_text = False
+        # The on-device service answer; tests that need it set currentPackageName.
+        self.info: dict[str, Any] = {}
 
     def app_current(self) -> dict[str, Any]:
         if getattr(self, "fail_current_times", 0) > 0:
@@ -259,6 +261,56 @@ def test_a_foreign_foreground_app_is_refused_before_typing(monkeypatch: pytest.M
 
     with pytest.raises(TargetError, match="not in the foreground"):
         android_exec.run(TARGET, "operator", "s3cret", PROFILE_PLAN)
+    assert device.typed == []
+
+
+def test_a_stale_app_current_does_not_override_the_device_info(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Android 17: adbutils' app_current() matches a leftover task in the stack.
+
+    ``dumpsys window windows`` no longer prints ``mCurrentFocus`` and
+    ``dumpsys activity activities`` renamed the field to ``topResumedActivity``,
+    so the old fallback resolves to any task it finds first. The on-device
+    service (``d.info``) is authoritative, and the fill must go ahead.
+    """
+    device = FakeDevice(
+        [LOGIN_SCREEN],
+        package="com.samsung.android.calendar",
+        on_click=lambda dev: dev.screens.__setitem__(0, HOME_SCREEN),
+    )
+    device.info = {"currentPackageName": PACKAGE}
+    _fake_u2(monkeypatch, device)
+
+    result = android_exec.run(TARGET, "operator", "s3cret", PROFILE_PLAN)
+
+    assert result["status"] == "logged_in"
+    assert device.typed[0] == ("set_text", {"resource_id": LOGIN_ID}, "operator")
+
+
+def test_an_unknown_foreground_is_retried_and_never_typed_into(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the device service cannot say what is on screen, refuse: app_current() alone is
+    the source that picks stale tasks, so it must not decide where the password goes."""
+    calls = {"info": 0}
+    device = FakeDevice([LOGIN_SCREEN])  # app_current() would name the right package
+
+    class UnknownForeground:
+        def __init__(self, inner: FakeDevice) -> None:
+            self._inner = inner
+
+        @property
+        def info(self) -> dict[str, Any]:
+            calls["info"] += 1
+            raise RuntimeError("deviceInfo timeout")
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    _fake_u2(monkeypatch, UnknownForeground(device))
+
+    with pytest.raises(TargetError, match="unavailable"):
+        android_exec.run(TARGET, "operator", "s3cret", PROFILE_PLAN)
+    assert calls["info"] == 2  # first attempt, one reconnect
     assert device.typed == []
 
 

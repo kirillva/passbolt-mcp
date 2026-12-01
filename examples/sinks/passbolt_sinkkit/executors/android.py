@@ -283,11 +283,9 @@ def _classify(device, plan: dict[str, Any]) -> dict[str, Any]:
         else:
             settled = state["passwords"] == 0
         if settled:
-            current = {}
-            try:
-                current = device.app_current() or {}
-            except Exception:  # noqa: BLE001 - informational only
-                current = {}
+            # Same source as the pre-fill check: app_current() alone can report a
+            # leftover task, which would put a foreign activity in the result file.
+            current = _foreground(device)
             return {
                 "status": "logged_in",
                 "package": plan["package"],
@@ -298,6 +296,42 @@ def _classify(device, plan: dict[str, Any]) -> dict[str, Any]:
             # there, the attempt failed — whatever the app did or did not say about it.
             raise AuthRejected("the login fields are still on screen")
         time.sleep(POLL_SECONDS)
+
+
+def _foreground(connection) -> dict[str, Any]:
+    """Foreground app as the device reports it, or {} when it cannot be known.
+
+    ``u2.app_current()`` parses the window dump; on newer Android releases
+    (SDK 37 / Android 17 seen in the field) ``dumpsys window windows`` no longer
+    prints ``mCurrentFocus`` and ``dumpsys activity activities`` renamed the field
+    to ``topResumedActivity``, so its fallbacks resolve to whatever task they find
+    first — a stale one included. ``info`` comes from the on-device service over
+    JSON-RPC, so it is authoritative; ``app_current()`` is only a fallback for a
+    service that does not publish ``currentPackageName``.
+
+    An exception from ``info`` means "unknown", never "assume the other source":
+    the caller reconnects and retries, and refuses rather than typing blind.
+    """
+    try:
+        info = connection.info or {}
+    except Exception:  # noqa: BLE001 - cold start, service not up yet
+        return {}
+    package = str(info.get("currentPackageName") or "")
+    if not package:
+        try:
+            return connection.app_current() or {}
+        except Exception:  # noqa: BLE001
+            return {}
+    try:
+        current = connection.app_current() or {}
+    except Exception:  # noqa: BLE001
+        current = {}
+    activity = str(current.get("activity") or "")
+    # app_current() may describe a different package; only its activity field is
+    # used, and only when it belongs to the package the service already named.
+    if current.get("package") != package:
+        activity = ""
+    return {"package": package, "activity": activity}
 
 
 def run(
@@ -311,17 +345,15 @@ def run(
 ) -> dict[str, Any]:
     serial = device or os.environ.get("ANDROID_SERIAL") or None
     connection = _connect(serial, adb)
-    try:
-        current = connection.app_current() or {}
-    except Exception:  # noqa: BLE001
+    current = _foreground(connection)
+    if not current:
         # Right after a cold start the on-device service can answer "ApplicationSharedMemory not
         # initialized"; a fresh connection clears it (the first call fails, the next one works).
         time.sleep(1.5)
         connection = _connect(serial, adb)
-        try:
-            current = connection.app_current() or {}
-        except Exception as exc:  # noqa: BLE001
-            raise TargetError("android device is unavailable") from exc
+        current = _foreground(connection)
+        if not current:
+            raise TargetError("android device is unavailable")
     package = str(current.get("package") or "")
     if package != plan["package"]:
         raise TargetError(

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Android login works on Android 17 in the foreground check:
+
+- `android_fill` now takes the foreground package from the on-device service (`d.info`,
+  JSON-RPC `deviceInfo`) and only falls back to `app_current()` when the service does not
+  publish `currentPackageName`. On Android 17 `dumpsys window windows` no longer prints
+  `mCurrentFocus` and `dumpsys activity activities` renamed the field to `topResumedActivity`,
+  so adbutils 2.12.0 fell through to `dumpsys activity top` and matched a leftover task in the
+  stack (a background calendar task, in the field case) — the sink refused a screen that was
+  already correct. If the service cannot answer at all, the sink reconnects once and then
+  refuses instead of typing into a window it cannot name. The success result reports its
+  activity from the same source.
+
 Sink package split into security, functionality and platform layers:
 
 - `passbolt_sinkkit/runtime.py` is now the only module that knows the operating system: POSIX
