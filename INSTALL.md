@@ -1,14 +1,13 @@
 # Install and integrate Passbolt MCP
 
-## Install a release package
+## Install from a release tag
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and download the
-wheel `zai_passbolt_mcp-0.6.0-py3-none-any.whl` plus `SHA256SUMS` from [v0.6.0](https://github.com/zai-one/passbolt-mcp/releases/tag/v0.6.0).
-Compare the wheel's SHA-256 with the published checksum before installing it.
-The wheel is platform-independent; Python 3.12–3.14 is required.
+This fork publishes a version by pushing a tag (`vX.Y.Z`), without uploading a wheel.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and install straight
+from the tag; Python 3.12–3.14 is required.
 
 ```sh
-uv tool install "zai-passbolt-mcp[standalone] @ https://github.com/zai-one/passbolt-mcp/releases/download/v0.6.0/zai_passbolt_mcp-0.6.0-py3-none-any.whl"
+uv tool install "zai-passbolt-mcp[standalone] @ git+https://github.com/kirillva/passbolt-mcp@v0.11.5"
 passbolt-mcp-setup --directory /absolute/path/to/my-passbolt-settings
 passbolt-mcp --config /absolute/path/to/my-passbolt-settings/mcp.local.json --check-config
 ```
