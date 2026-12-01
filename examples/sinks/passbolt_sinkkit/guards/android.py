@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import stat
-from pathlib import Path
 from typing import Any
 
-from passbolt_sinkkit.errors import Denied, InputError
+from passbolt_sinkkit.errors import InputError
+from passbolt_sinkkit.guards.files import load_profiles as _load_profiles
 
-MAX_PROFILE_BYTES = 262_144
 MAX_STEPS = 20
 MAX_SELECTOR = 200
 ACTIONS = frozenset({"fill", "click", "press", "wait"})
@@ -28,36 +24,9 @@ DEFAULT_LOGIN_WAIT_MS = 3_000
 MAX_LOGIN_WAIT_MS = 15_000
 
 
-def _posix_mode_gate() -> bool:
-    """POSIX mode bits gate custody on Linux; Windows relies on the profile's ACLs.
-
-    This is a named seam, not a global ``os.name`` check, so the behaviour can be exercised
-    in tests without pretending the whole interpreter is Windows.
-    """
-    return os.name != "nt"
-
-
 def load_profiles(path: str | None) -> dict[str, Any]:
-    if not path:
-        return {}
-    file = Path(path)
-    try:
-        info = file.lstat()
-    except FileNotFoundError:
-        return {}
-    except OSError as exc:
-        raise Denied("android profiles file is unavailable") from exc
-    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PROFILE_BYTES:
-        raise Denied("android profiles file is invalid")
-    if _posix_mode_gate() and info.st_mode & 0o077:
-        raise Denied("android profiles file permissions are unsafe")
-    try:
-        document = json.loads(file.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise Denied("android profiles file is invalid") from exc
-    if not isinstance(document, dict) or not isinstance(document.get("profiles"), dict):
-        raise Denied("android profiles file is invalid")
-    return document["profiles"]
+    """Android profiles only refine selectors; a missing file keeps the app untouched."""
+    return _load_profiles(path, label="android profiles", missing_ok=True)
 
 
 def package_of(target: dict[str, Any]) -> str:

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SINKS = ROOT / "examples" / "sinks"
 sys.path.insert(0, str(SINKS))
 
+from passbolt_sinkkit import runtime  # noqa: E402
 from passbolt_sinkkit.errors import JobError, RemoteFailure, SinkError, TargetError  # noqa: E402
 from passbolt_sinkkit.executors import psql  # noqa: E402
 from passbolt_sinkkit.guards.sql import (  # noqa: E402
@@ -169,7 +170,7 @@ def test_query_keeps_the_password_off_argv_and_cleans_up(
     assert entry["PGAPPNAME"] == "passbolt-mcp-pg_ro"
 
     # One line, this connection only, and gone after the call.
-    if psql._posix_mode_gate():
+    if runtime.posix_mode_gate():
         # Windows reports 0666 for every file; custody there is the profile ACL.
         assert entry["passfile_mode"] == 0o600
     assert entry["passfile"].strip() == "db.example:5432:postgres:postgres:s3cr\\:et\\\\pw"
@@ -251,7 +252,7 @@ def test_query_wraps_a_select_even_when_the_filters_are_off(
 
 
 def test_psql_path_refuses_unsafe_binaries(tmp_path: Path) -> None:
-    if not psql._posix_mode_gate():
+    if not runtime.posix_mode_gate():
         pytest.skip("POSIX mode bits and the exec bit do not exist on Windows")
 
     not_executable = tmp_path / "psql"
@@ -277,10 +278,10 @@ def test_psql_path_mode_gate_follows_the_platform(
     binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     binary.chmod(0o707)
 
-    monkeypatch.setattr(psql, "_posix_mode_gate", lambda: False)
+    monkeypatch.setattr(runtime, "posix_mode_gate", lambda: False)
     assert psql.psql_path(str(binary)) == str(binary.resolve())
 
-    monkeypatch.setattr(psql, "_posix_mode_gate", lambda: True)
+    monkeypatch.setattr(runtime, "posix_mode_gate", lambda: True)
     with pytest.raises(RemoteFailure, match="world-writable"):
         psql.psql_path(str(binary))
 
@@ -301,7 +302,7 @@ def test_environment_keeps_windows_system_variables(
     # Without SystemRoot/windir, libpq's name resolution fails on Windows and every
     # connection reads as "database connection failed"; the system paths are the one
     # part of the caller environment psql needs.
-    monkeypatch.setattr(psql, "_windows_platform", lambda: True)
+    monkeypatch.setattr(runtime, "is_windows", lambda: True)
     monkeypatch.setenv("SystemRoot", r"C:\Windows")
     monkeypatch.setenv("windir", r"C:\Windows")
     monkeypatch.setenv("TEMP", r"C:\Temp")
@@ -318,7 +319,7 @@ def test_environment_keeps_windows_system_variables(
 def test_environment_skips_windows_paths_elsewhere(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(psql, "_windows_platform", lambda: False)
+    monkeypatch.setattr(runtime, "is_windows", lambda: False)
     monkeypatch.setenv("SystemRoot", r"C:\Windows")
 
     assert "SystemRoot" not in make_environment(tmp_path)

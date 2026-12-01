@@ -9,10 +9,10 @@ import argparse
 import json
 import os
 import sys
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from passbolt_sinkkit import runtime
 from passbolt_sinkkit.envelope import credentials, page_marker, parse_target
 from passbolt_sinkkit.errors import SinkError
 from passbolt_sinkkit.executors import android as android_executor
@@ -62,12 +62,8 @@ def _values(envelope: dict[str, Any], username: str, password: str) -> dict[str,
 
 
 def _utf8_stdio() -> None:
-    """The server speaks UTF-8 on the pipe; keep it whatever the OS console codepage is."""
-    for stream in (sys.stdin, sys.stdout):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if callable(reconfigure):
-            with suppress(Exception):
-                reconfigure(encoding="utf-8", errors="replace")
+    """Kept as a name the CLI reads; the platform detail lives in ``runtime``."""
+    runtime.utf8_stdio()
 
 
 def main(protocol: str | None = None, argv: list[str] | None = None) -> int:

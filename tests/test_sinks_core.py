@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SINKS = ROOT / "examples" / "sinks"
 sys.path.insert(0, str(SINKS))
 
+from passbolt_sinkkit import runtime  # noqa: E402
 from passbolt_sinkkit.envelope import parse_target  # noqa: E402
 from passbolt_sinkkit.errors import (  # noqa: E402
     Denied,
@@ -949,10 +950,10 @@ def test_posix_mode_gates_do_not_apply_on_windows(
     path = tmp_path / f"{guard}-profiles.json"
     path.write_text('{"profiles": {}}', encoding="utf-8")
     path.chmod(0o644)
-    monkeypatch.setattr(module, "_posix_mode_gate", lambda: True)
+    monkeypatch.setattr(runtime, "posix_mode_gate", lambda: True)
     with pytest.raises(Denied):
         module.load_profiles(str(path))
-    monkeypatch.setattr(module, "_posix_mode_gate", lambda: False)
+    monkeypatch.setattr(runtime, "posix_mode_gate", lambda: False)
     assert module.load_profiles(str(path)) == {}
 
 
@@ -967,8 +968,8 @@ def test_web_lock_falls_back_to_msvcrt(tmp_path: Path, monkeypatch: pytest.Monke
             "locking": staticmethod(lambda fd, mode, count: calls.append((mode, count))),
         },
     )
-    monkeypatch.setattr(web_exec, "fcntl", None)
-    monkeypatch.setattr(web_exec, "msvcrt", fake)
+    monkeypatch.setattr(runtime, "fcntl", None)
+    monkeypatch.setattr(runtime, "msvcrt", fake)
     with open(tmp_path / "lock", "a+", encoding="utf-8") as handle:
         web_exec._lock(handle)
         web_exec._unlock(handle)

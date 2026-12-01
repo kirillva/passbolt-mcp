@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+Sink package split into security, functionality and platform layers:
+
+- `passbolt_sinkkit/runtime.py` is now the only module that knows the operating system: POSIX
+  mode gate, Windows system paths for a scrubbed child environment, `chmod`/`O_NOFOLLOW`,
+  the advisory lock (`fcntl`/`msvcrt`) and UTF-8 stdio. The four copies of `_posix_mode_gate`
+  and the psql-only `_windows_platform`/`_windows_system_variables` are gone; guards and
+  executors ask `runtime` instead of branching on `os.name` themselves.
+- `guards/files.py` holds the one implementation of the private-profile policy (regular file,
+  not a symlink, size bound, mode bits where they exist, `profiles` mapping) that web, ssh and
+  android had each copied with slightly different wording. Messages are unchanged.
+- tests now patch the single `runtime` seam (`posix_mode_gate`, `is_windows`, `fcntl`/`msvcrt`)
+  instead of three module-local copies, and the web lock test exercises `runtime` directly.
+
 Read-only posture for sinks, on request:
 
 - `PASSBOLT_SINK_READ_ONLY=1` makes `passbolt_use_secret` refuse any sink the registry does not

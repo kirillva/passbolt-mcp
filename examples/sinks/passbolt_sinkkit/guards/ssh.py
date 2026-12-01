@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import os
 import posixpath
 import re
 import stat
@@ -11,44 +9,19 @@ from pathlib import Path
 from typing import Any
 
 from passbolt_sinkkit.errors import Denied, JobError
+from passbolt_sinkkit.guards.files import load_profiles as _load_profiles
 
 MAX_COMMANDS = 20
 MAX_ARGS = 64
 MAX_ARG_BYTES = 4_096
 MAX_UPLOADS = 20
-MAX_PROFILE_BYTES = 262_144
 MAX_UPLOAD_DEFAULT = 10 * 1024 * 1024
 PROFILE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 
 
-def _posix_mode_gate() -> bool:
-    """POSIX mode bits gate custody on Linux; Windows relies on the profile's ACLs.
-
-    This is a named seam, not a global ``os.name`` check, so the behaviour can be exercised
-    in tests without pretending the whole interpreter is Windows.
-    """
-    return os.name != "nt"
-
-
 def load_profiles(path: str | None) -> dict[str, Any]:
-    if not path:
-        return {}
-    file = Path(path)
-    try:
-        info = file.lstat()
-    except OSError as exc:
-        raise Denied("profiles file is unavailable") from exc
-    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PROFILE_BYTES:
-        raise Denied("profiles file is invalid")
-    if _posix_mode_gate() and info.st_mode & 0o077:
-        raise Denied("profiles file permissions are unsafe")
-    try:
-        document = json.loads(file.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise Denied("profiles file is invalid") from exc
-    if not isinstance(document, dict) or not isinstance(document.get("profiles"), dict):
-        raise Denied("profiles file is invalid")
-    return document["profiles"]
+    """SSH commands depend on the profiles file, so a missing one is a refusal."""
+    return _load_profiles(path, label="profiles", missing_ok=False)
 
 
 def argv(value: Any) -> list[str]:

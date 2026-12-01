@@ -8,15 +8,12 @@ generic heuristic (visible password field + login field + submit).
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import stat
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from passbolt_sinkkit.errors import Denied, InputError, TargetError
+from passbolt_sinkkit.errors import InputError, TargetError
+from passbolt_sinkkit.guards.files import load_profiles as _load_profiles
 
 MAX_TARGETS = 200
 # Only these two ports stand for the same site: a browser upgrades plain HTTP on
@@ -24,44 +21,15 @@ MAX_TARGETS = 200
 _PORT_TWINS = {80: 443, 443: 80}
 MAX_STEPS = 30
 MAX_SELECTOR = 200
-MAX_PROFILE_BYTES = 262_144
 ACTIONS = frozenset({"fill", "click", "press", "wait", "expect", "otp"})
 VALUE_REFS = frozenset({"username", "password", "totp"})
 PRESS_KEYS = frozenset({"Enter", "Tab", "Escape"})
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
-def _posix_mode_gate() -> bool:
-    """POSIX mode bits gate custody on Linux; Windows relies on the profile's ACLs.
-
-    This is a named seam, not a global ``os.name`` check, so the behaviour can be exercised
-    in tests without pretending the whole interpreter is Windows.
-    """
-    return os.name != "nt"
-
-
 def load_profiles(path: str | None) -> dict[str, Any]:
-    if not path:
-        return {}
-    file = Path(path)
-    try:
-        info = file.lstat()
-    except FileNotFoundError:
-        # Web profiles refine selectors only; the generic heuristic stays safe.
-        return {}
-    except OSError as exc:
-        raise Denied("web profiles file is unavailable") from exc
-    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PROFILE_BYTES:
-        raise Denied("web profiles file is invalid")
-    if _posix_mode_gate() and info.st_mode & 0o077:
-        raise Denied("web profiles file permissions are unsafe")
-    try:
-        document = json.loads(file.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise Denied("web profiles file is invalid") from exc
-    if not isinstance(document, dict) or not isinstance(document.get("profiles"), dict):
-        raise Denied("web profiles file is invalid")
-    return document["profiles"]
+    """Web profiles only refine selectors; a missing file keeps the heuristic safe."""
+    return _load_profiles(path, label="web profiles", missing_ok=True)
 
 
 def page_origin(url: str) -> tuple[str, int]:

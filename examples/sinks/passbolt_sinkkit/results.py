@@ -5,12 +5,12 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import stat
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
+from passbolt_sinkkit import runtime
 from passbolt_sinkkit.errors import exit_code_for
 
 
@@ -32,7 +32,7 @@ class Result:
         descriptor, raw = tempfile.mkstemp(prefix=f"{self.sink}-", suffix=".json", dir=self.directory)
         path = Path(raw)
         try:
-            os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+            runtime.restrict_file(path)
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 json.dump(self.payload, handle, ensure_ascii=False, indent=2, default=str)
                 handle.write("\n")

@@ -7,18 +7,25 @@ URI записи Passbolt; агент не может её переопреде�
 
 ## Слои
 
-Код синков разделён на четыре слоя, чтобы политика не смешивалась с исполнением:
+Код синков разделён на пять слоёв, чтобы политика, исполнение и платформа не смешивались:
 
 | Слой | Файлы | Отвечает |
 |---|---|---|
 | envelope | `passbolt_sinkkit/envelope.py` | конверт, target из URI записи, лимиты |
-| guards | `guards/web.py`, `guards/sql.py`, `guards/ssh.py` | что разрешено: вкладка/шаги, read-only SQL, профили и каталоги |
-| executors | `executors/web.py`, `executors/pg.py`, `executors/psql.py`, `executors/ssh.py` | CDP, psql, paramiko — только исполнение |
+| guards | `guards/web.py`, `guards/sql.py`, `guards/ssh.py`, `guards/android.py` | что разрешено: вкладка/шаги, read-only SQL, профили и каталоги |
+| guards/files | `guards/files.py` | одна политика для приватных JSON-профилей (обычный файл, не symlink, размер, mode-биты, форма `profiles`) — чтобы web/ssh/android не расходились |
+| executors | `executors/web.py`, `executors/pg.py`, `executors/psql.py`, `executors/ssh.py`, `executors/android.py` | CDP, psql, paramiko, uiautomator2 — только исполнение |
+| runtime | `passbolt_sinkkit/runtime.py` | **единственное место, знающее ОС**: режимные биты, системные пути для дочернего процесса, `chmod`, `O_NOFOLLOW`, файловый замок (`fcntl`/`msvcrt`), UTF-8 stdio |
 | cli/results | `passbolt_sinkkit/cli.py`, `results.py`, `errors.py` | композиция, единый JSON-результат и коды выхода |
 
 Точки входа (`login_fill.py`, `pg_query.py`, `ssh_ops.py`) — по 10 строк. Guards возвращают
 план, executors его выполняют; ни один executor не решает, можно ли действие. Пакет пинится
 целиком через `bundle_sha256`, entrypoint — через `executable_sha256`.
+
+Правило платформенного слоя: guard и executor не проверяют `os.name` и не импортируют
+`fcntl`/`msvcrt` — они спрашивают `runtime`. Это даёт один именованный шов для тестов
+(патчится `runtime.posix_mode_gate`/`runtime.is_windows`, а не глобальный `os.name`, который
+`pathlib` читает при импорте) и одну точку, где добавляется новая ОС.
 
 ## Модель
 

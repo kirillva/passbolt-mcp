@@ -6,7 +6,6 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import json
-import os
 import re
 import time
 import urllib.error
@@ -14,6 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from passbolt_sinkkit import runtime
 from passbolt_sinkkit.errors import (
     AccountMismatch,
     AuthRejected,
@@ -26,15 +26,6 @@ from passbolt_sinkkit.errors import (
     TargetError,
 )
 from passbolt_sinkkit.guards.web import pick_page
-
-try:  # pragma: no cover - platform switch
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None  # type: ignore[assignment]
-try:  # pragma: no cover - platform switch
-    import msvcrt
-except ImportError:  # POSIX
-    msvcrt = None  # type: ignore[assignment]
 
 DEFAULT_CDP = "http://127.0.0.1:9222"
 POLL_SECONDS = 0.4
@@ -245,29 +236,12 @@ def _focus_matches(cdp: Cdp, point: dict) -> bool:
 
 
 def _lock(handle) -> None:
-    """Per-marker advisory lock: fcntl on POSIX, msvcrt on Windows."""
-    if fcntl is not None:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        return
-    if msvcrt is not None:
-        handle.seek(0)
-        if not handle.read(1):
-            handle.write("0")
-            handle.flush()
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        return
-    # No advisory locking on this platform: the delivery still runs, the lock is best effort.
+    """Per-marker advisory lock; the platform switch lives in ``runtime``."""
+    runtime.lock(handle)
 
 
 def _unlock(handle) -> None:
-    if fcntl is not None:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        return
-    if msvcrt is not None:
-        with contextlib.suppress(OSError):
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    runtime.unlock(handle)
 
 
 def _fill(cdp: Cdp, selector: str, text: str) -> None:
@@ -435,7 +409,7 @@ def run(
     if lock_path is not None:
         lock = open(lock_path, "a+", encoding="utf-8")  # noqa: SIM115
         with contextlib.suppress(OSError):
-            os.chmod(lock_path, 0o600)
+            runtime.restrict_file(lock_path)
         _lock(lock)
     try:
         with urllib.request.urlopen(f"{cdp_url}/json/list", timeout=5) as response:

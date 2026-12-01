@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from passbolt_sinkkit import runtime
 from passbolt_sinkkit.errors import Denied, RemoteFailure, TargetError
 from passbolt_sinkkit.guards.ssh import local_path
 
@@ -35,7 +36,7 @@ def _upload(sftp, upload: dict, upload_root: Path, job: dict) -> dict[str, Any]:
         else:
             raise Denied("remote file exists and overwrite is disabled")
     temporary = f"{destination}.upload-{uuid.uuid4().hex}"
-    descriptor = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    descriptor = os.open(source, os.O_RDONLY | runtime.O_NOFOLLOW)
     with os.fdopen(descriptor, "rb") as handle:
         sftp.putfo(handle, temporary)
     try:
