@@ -19,6 +19,7 @@ sys.path.insert(0, str(SINKS))
 from passbolt_sinkkit.errors import JobError, RemoteFailure, SinkError, TargetError  # noqa: E402
 from passbolt_sinkkit.executors import psql  # noqa: E402
 from passbolt_sinkkit.guards.sql import (  # noqa: E402
+    is_row_statement,
     validate_pg_job,
     validate_readonly_sql,
     wrap_readonly_query,
@@ -371,7 +372,7 @@ def test_guard_refuses_psql_meta_commands_and_wraps_for_bounded_json() -> None:
 
 
 def test_pg_job_filters_follow_the_read_only_switch(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Opt-in: without PASSBOLT_SINK_READ_ONLY a job may be a single write statement."""
+    """Off (default): the guard does not inspect the SQL; on: everything is refused but SELECT."""
     job = {
         "version": 1,
         "sink": "pg_ro",
@@ -379,15 +380,31 @@ def test_pg_job_filters_follow_the_read_only_switch(monkeypatch: pytest.MonkeyPa
         "max_rows": 5,
         "statement_timeout_ms": 1000,
     }
+    wide_open = (
+        "update core.t set n = 1",
+        "delete from t; delete from u",
+        "set role postgres",
+        "\\! whoami",
+        "create function f() returns void as $$ begin perform 1; end $$ language plpgsql",
+    )
     monkeypatch.delenv("PASSBOLT_SINK_READ_ONLY", raising=False)
-    assert validate_pg_job(job)["sql"] == job["sql"]
+    for sql in wide_open:
+        assert validate_pg_job({**job, "sql": sql})["sql"] == sql
 
     monkeypatch.setenv("PASSBOLT_SINK_READ_ONLY", "true")
-    with pytest.raises(JobError):
-        validate_pg_job(job)
-
-    # Transport checks are not part of the posture: one statement, no meta-commands.
-    monkeypatch.delenv("PASSBOLT_SINK_READ_ONLY", raising=False)
-    for sql in ("update t set n = 1; select 1", "update t set n = 1 \\! id"):
+    for sql in wide_open:
         with pytest.raises(JobError):
             validate_pg_job({**job, "sql": sql})
+
+    # The job envelope is validated in both modes.
+    monkeypatch.delenv("PASSBOLT_SINK_READ_ONLY", raising=False)
+    with pytest.raises(JobError):
+        validate_pg_job({**job, "sql": "  "})
+
+
+def test_row_format_detection_is_not_a_gate() -> None:
+    assert is_row_statement("select 1")
+    assert is_row_statement("-- note\nselect 1;")
+    assert not is_row_statement("select 1; delete from t")
+    assert not is_row_statement("\\! whoami")
+    assert not is_row_statement("update t set n = 1")

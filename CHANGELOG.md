@@ -9,9 +9,10 @@ Read-only posture for sinks, on request:
   secret; the refusal is audited as `sink_read_only_denied`. Off by default, so an existing registry
   keeps working unchanged.
 - the PostgreSQL sinks apply their SQL filters only in that mode: one `SELECT`/`WITH`/`TABLE`/`VALUES`
-  statement, the deny lists, a read-only transaction and the bounded wrapper. With the flag off only
-  the transport checks remain (one statement, no `;`, no psql meta-commands), so a job may be a
-  write. A `SELECT` is still wrapped in that mode because the wrapper is the answer format.
+  statement, the deny lists, a read-only transaction and the bounded wrapper. With the flag off the guard
+  does not inspect the SQL at all — multiple statements, `DO` blocks, function bodies and psql
+  meta-commands reach psql as written, so `\!` would run a shell command on the sink host. A `SELECT`
+  is still wrapped in that mode because the wrapper is the answer format.
 - `sinks.json` gains a per-sink `read_only` flag (`pg_ro`/`pg_exec` true, the rest false); absent
   means false, so an old registry cannot widen the posture by omission. `install_sinks.py` writes
   it, `passbolt_status` reports it, and the server forwards the posture to the sink process.

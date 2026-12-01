@@ -181,8 +181,9 @@ and open the other files on demand. Clients without skills get the same flows as
 
 `PASSBOLT_SINK_READ_ONLY=1` is the sink-side counterpart: `passbolt_use_secret` refuses sinks the registry does not
 mark `read_only` (a login form, an Android tap, an SSH command), and `pg_ro`/`pg_exec` keep their SQL filters —
-one `SELECT`-only statement, read-only transaction, bounded rows. Off by default: without it a registered sink may
-change state and a `pg_ro` job may be any single statement.
+one `SELECT`-only statement, read-only transaction, bounded rows. Off by default: without it the guard does not
+inspect the SQL at all (multiple statements and psql meta-commands included), so the sink trusts whoever wrote the
+job file — and `\!` would run a shell command on the sink host.
 
 ## Example requests
 

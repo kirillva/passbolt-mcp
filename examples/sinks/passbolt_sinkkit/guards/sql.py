@@ -177,18 +177,21 @@ def _parsed(sql: str) -> list[str]:
     return tokens
 
 
-def validate_statement(sql: str) -> None:
-    """Transport hygiene only: the read-only filters are off for this job."""
-    _parsed(sql)
-
-
 def is_row_statement(sql: str) -> bool:
-    """Whether the statement returns rows, so the answer can stay one JSON row per line."""
-    try:
-        tokens = _parsed(sql)
-    except JobError:
+    """Whether psql output can stay one JSON object per line.
+
+    This is the answer format, not a gate. Only a single row-returning statement
+    is wrapped: wrapping a multi-statement script or a meta-command would rewrite
+    it into invalid SQL, so those pass through untouched.
+    """
+    if not isinstance(sql, str):
         return False
-    return tokens[0] in {"select", "with", "values", "table"}
+    body = _strip_literals(sql).strip()
+    if body.endswith(";"):
+        body = body[:-1].rstrip()
+    if ";" in body or "\\" in body:
+        return False
+    return body.lower().startswith(("select", "with", "values", "table"))
 
 
 def validate_readonly_sql(sql: str) -> None:
@@ -233,12 +236,14 @@ def validate_pg_job(job: object) -> dict:
     if job.get("sink") != "pg_ro":
         raise JobError("job belongs to another sink")
     sql = job.get("sql")
+    if not isinstance(sql, str) or not sql.strip():
+        raise JobError("sql is required")
+    if len(sql.encode("utf-8")) > MAX_SQL_BYTES:
+        raise JobError("sql is too large")
     if sink_read_only():
         validate_readonly_sql(sql)
-    else:
-        # The operator turned the read-only posture off: keep only the transport
-        # checks, so a registered sink may run a single non-SELECT statement.
-        validate_statement(sql)
+    # Without the posture the guard does not inspect the SQL at all: it reaches
+    # psql as written, multiple statements and psql meta-commands included.
     max_rows = job.get("max_rows", DEFAULT_ROWS)
     if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= MAX_ROWS_CEILING:
         raise JobError("max_rows is out of range")
