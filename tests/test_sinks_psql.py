@@ -18,7 +18,11 @@ sys.path.insert(0, str(SINKS))
 
 from passbolt_sinkkit.errors import JobError, RemoteFailure, SinkError, TargetError  # noqa: E402
 from passbolt_sinkkit.executors import psql  # noqa: E402
-from passbolt_sinkkit.guards.sql import validate_readonly_sql, wrap_readonly_query  # noqa: E402
+from passbolt_sinkkit.guards.sql import (  # noqa: E402
+    validate_pg_job,
+    validate_readonly_sql,
+    wrap_readonly_query,
+)
 
 TARGET = {"host": "db.example", "port": 5432, "path": "/", "database": "postgres", "scheme": "postgresql"}
 PASSWORD = "s3cr:et\\pw"
@@ -121,6 +125,7 @@ def fake_psql(
 def test_query_keeps_the_password_off_argv_and_cleans_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PASSBOLT_SINK_READ_ONLY", "true")
     fake = fake_psql(
         tmp_path,
         rows=[{"id": 1, "name": "one"}, {"id": 2, "name": None}],
@@ -202,6 +207,7 @@ def test_query_maps_psql_exit_codes(
 
 
 def test_query_bounds_rows_and_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PASSBOLT_SINK_READ_ONLY", "true")
     fake = fake_psql(
         tmp_path / "rows", rows=[{"n": 1}, {"n": 2}, {"n": 3}], monkeypatch=monkeypatch
     )
@@ -211,6 +217,36 @@ def test_query_bounds_rows_and_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyP
     huge_fake = fake_psql(tmp_path / "huge", huge=True, monkeypatch=monkeypatch)
     huge = run_query(huge_fake.binary, "select n", max_rows=2)
     assert huge["truncated"] is True and huge["row_count"] <= 2
+
+
+def test_query_skips_the_read_only_filters_when_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PASSBOLT_SINK_READ_ONLY is opt-in: without it a write statement runs as given."""
+    monkeypatch.delenv("PASSBOLT_SINK_READ_ONLY", raising=False)
+    fake = fake_psql(tmp_path, monkeypatch=monkeypatch)
+
+    result = run_query(fake.binary, "update t set n = 1")
+
+    [entry] = fake.calls
+    assert entry["argv"][entry["argv"].index("-c") + 1] == "update t set n = 1"
+    assert "default_transaction_read_only" not in entry["PGOPTIONS"]
+    assert "statement_timeout=1000" in entry["PGOPTIONS"]
+    assert result["read_only"] is False
+
+
+def test_query_wraps_a_select_even_when_the_filters_are_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wrapper is the answer format here, not a safety gate."""
+    monkeypatch.setenv("PASSBOLT_SINK_READ_ONLY", "false")
+    fake = fake_psql(tmp_path, rows=[{"n": 1}], monkeypatch=monkeypatch)
+
+    result = run_query(fake.binary, "select n from t")
+
+    [entry] = fake.calls
+    assert entry["argv"][entry["argv"].index("-c") + 1].startswith('SELECT row_to_json("_pb")')
+    assert result["rows"] == [[1]] and result["read_only"] is False
 
 
 def test_psql_path_refuses_unsafe_binaries(tmp_path: Path) -> None:
@@ -332,3 +368,26 @@ def test_guard_refuses_psql_meta_commands_and_wraps_for_bounded_json() -> None:
         wrapped = wrap_readonly_query(body, 10)
         assert wrapped.startswith('SELECT row_to_json("_pb")::text FROM (')
         assert wrapped.endswith("LIMIT 11")
+
+
+def test_pg_job_filters_follow_the_read_only_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opt-in: without PASSBOLT_SINK_READ_ONLY a job may be a single write statement."""
+    job = {
+        "version": 1,
+        "sink": "pg_ro",
+        "sql": "update core.t set n = 1",
+        "max_rows": 5,
+        "statement_timeout_ms": 1000,
+    }
+    monkeypatch.delenv("PASSBOLT_SINK_READ_ONLY", raising=False)
+    assert validate_pg_job(job)["sql"] == job["sql"]
+
+    monkeypatch.setenv("PASSBOLT_SINK_READ_ONLY", "true")
+    with pytest.raises(JobError):
+        validate_pg_job(job)
+
+    # Transport checks are not part of the posture: one statement, no meta-commands.
+    monkeypatch.delenv("PASSBOLT_SINK_READ_ONLY", raising=False)
+    for sql in ("update t set n = 1; select 1", "update t set n = 1 \\! id"):
+        with pytest.raises(JobError):
+            validate_pg_job({**job, "sql": sql})

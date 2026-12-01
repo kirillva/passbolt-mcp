@@ -35,6 +35,7 @@ JWT должен иметь точные `iss`, `aud`, действующий `e
 | `PASSBOLT_MCP_PUBLIC_KEY_FILE` | PEM публичного ключа, обязателен для HTTP |
 | `PASSBOLT_MCP_ISSUER` / `PASSBOLT_MCP_AUDIENCE` | `passbolt-operator` / `passbolt-mcp` |
 | `PASSBOLT_WRITE_ENABLED` / `PASSBOLT_USE_ENABLED` | Оба `false`; включаются оператором отдельно |
+| `PASSBOLT_SINK_READ_ONLY` | `false`; `true` — сервер отказывает `use_secret` в sink'и без `read_only` в реестре, а `pg_ro` (и `pg_exec`) держат SQL-фильтры: одна инструкция `SELECT/WITH/TABLE/VALUES`, read-only транзакция, лимит строк. Без флага в `pg_ro` допустима любая одиночная инструкция |
 | `PASSBOLT_ENABLED` | `true` |
 | `PASSBOLT_RATE_LIMIT` | Локальное окно: до 10 сетевых попыток в минуту на vault, по умолчанию 10; `0` выключает окно. Ответ vault `429` соблюдается всегда |
 | `PASSBOLT_RATE_LIMIT_EXEMPT_READ_ONLY` | `false`; `true` выводит чтение метаданных (`passbolt_search`, `passbolt_directory`, `passbolt_list_folders`, `passbolt_status`) из локального окна. Ответ vault `429` и одиночный in-flight запрос остаются |

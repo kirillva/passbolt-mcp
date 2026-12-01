@@ -108,9 +108,21 @@ def _not_group_writable(mode: int) -> bool:
     return os.name == "nt" or not bool(mode & (stat.S_IWGRP | stat.S_IWOTH))
 
 
+def _sink_read_only() -> bool:
+    """Read-only posture forwarded to a sink; opt-in, so an old registry keeps working."""
+    value = os.environ.get("PASSBOLT_SINK_READ_ONLY", "false").strip().lower()
+    return value in {"1", "true", "yes", "on"}
+
+
 def _sink_environment() -> dict[str, str]:
     """Environment for a sink process; Windows needs its system roots for sockets and temp files."""
-    environment = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8"}
+    environment = {
+        "PATH": os.environ.get("PATH", ""),
+        "LANG": "C.UTF-8",
+        # The sink applies its own SQL/action filters only in read-only mode, so the
+        # server must pass the posture explicitly: the child env is scrubbed.
+        "PASSBOLT_SINK_READ_ONLY": "true" if _sink_read_only() else "false",
+    }
     if os.name == "nt":
         for key in (
             "SystemRoot",
@@ -1077,6 +1089,7 @@ class PassboltSinkDispatcher:
                     "require_approval": config.get("require_approval", "never"),
                     "uri_schemes": schemes,
                     "allow_bare_host": bare,
+                    "read_only": config.get("read_only") is True,
                 }
             )
         return result
@@ -1091,6 +1104,10 @@ class PassboltSinkDispatcher:
 
     def requires_job(self, sink_ref: str) -> bool:
         return bool(self.definition(sink_ref).get("requires_job"))
+
+    def is_read_only(self, sink_ref: str) -> bool:
+        """True only when the registry marks the sink read-only: absent means no."""
+        return self.definition(sink_ref).get("read_only") is True
 
     def approval_mode(self, sink_ref: str) -> str:
         value = self.definition(sink_ref).get("require_approval", "never")

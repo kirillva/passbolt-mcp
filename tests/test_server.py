@@ -92,6 +92,37 @@ async def test_http_auth_scopes_actor_account_and_selection_ownership(config):
         assert response.status_code in {401, 403}
 
 
+async def test_read_only_posture_refuses_a_sink_that_can_change_state(config):
+    pair = RSAKeyPair.generate()
+    settings = replace(config, public_key=pair.public_key, sink_read_only=True)
+    adapter = FixtureAdapter()
+    posture = {"read_only": False}
+    adapter.sinks.is_read_only = lambda sink_ref: posture["read_only"]
+
+    def token():
+        return pair.create_token(
+            subject="alice",
+            issuer=config.issuer,
+            audience=config.audience,
+            scopes=["passbolt:read", "passbolt:write", "passbolt:use"],
+            expires_in_seconds=60,
+            additional_claims={"account_id": "default", "rate_limit": 9999},
+        )
+
+    async with connection(create_server(settings, adapter=adapter), token()) as client:
+        chosen = await client.call_tool("passbolt_select", {"target_url": "https://example.com/login"})
+        selection = chosen.data["selection_id"]
+        with pytest.raises(ToolError):
+            await client.call_tool("passbolt_use_secret", {"selection_id": selection, "sink_ref": "fill"})
+        assert not adapter.calls
+
+        posture["read_only"] = True
+        result = await client.call_tool(
+            "passbolt_use_secret", {"selection_id": selection, "sink_ref": "fill"}
+        )
+        assert result.data == {"delivered_to_sink": True}
+
+
 async def test_real_stdio_discovery_without_vault_network(config, tmp_path):
     bindings = tmp_path / "bindings.json"
     bindings.write_text(json.dumps(dict(config.bindings)), encoding="utf-8")

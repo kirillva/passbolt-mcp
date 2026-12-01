@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 from passbolt_sinkkit.errors import JobError
@@ -146,14 +147,18 @@ def _strip_literals(sql: str) -> str:
     return "".join(out)
 
 
-def validate_readonly_sql(sql: str) -> None:
-    """Reject anything that is not one read-only statement (fail closed).
+def sink_read_only() -> bool:
+    """Whether the SQL filters apply. The server passes its posture explicitly.
 
-    PostgreSQL's READ ONLY transaction does not stop every side effect for a
-    superuser (file reads, COPY TO PROGRAM, dblink...). This lexical guard plus
-    the read-only transaction is the minimum defence until a dedicated
-    read-only role exists.
+    Opt-in: an unset variable keeps the previous behaviour, so an existing
+    registry keeps running exactly as before until the operator turns it on.
     """
+    value = os.environ.get("PASSBOLT_SINK_READ_ONLY", "false").strip().lower()
+    return value in {"1", "true", "yes", "on"}
+
+
+def _parsed(sql: str) -> list[str]:
+    """Transport checks shared by both modes: one statement, no meta-commands."""
     if not isinstance(sql, str) or not sql.strip():
         raise JobError("sql is required")
     if len(sql.encode("utf-8")) > MAX_SQL_BYTES:
@@ -169,6 +174,32 @@ def validate_readonly_sql(sql: str) -> None:
     tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_$]*", body.lower())
     if not tokens:
         raise JobError("sql is empty")
+    return tokens
+
+
+def validate_statement(sql: str) -> None:
+    """Transport hygiene only: the read-only filters are off for this job."""
+    _parsed(sql)
+
+
+def is_row_statement(sql: str) -> bool:
+    """Whether the statement returns rows, so the answer can stay one JSON row per line."""
+    try:
+        tokens = _parsed(sql)
+    except JobError:
+        return False
+    return tokens[0] in {"select", "with", "values", "table"}
+
+
+def validate_readonly_sql(sql: str) -> None:
+    """Reject anything that is not one read-only statement (fail closed).
+
+    PostgreSQL's READ ONLY transaction does not stop every side effect for a
+    superuser (file reads, COPY TO PROGRAM, dblink...). This lexical guard plus
+    the read-only transaction is the minimum defence until a dedicated
+    read-only role exists.
+    """
+    tokens = _parsed(sql)
     if tokens[0] not in {"select", "with", "values", "table"}:
         raise JobError("only SELECT/WITH/UNION/TABLE/VALUES queries are allowed")
     if tokens[0] == "with" and "select" not in tokens:
@@ -202,7 +233,12 @@ def validate_pg_job(job: object) -> dict:
     if job.get("sink") != "pg_ro":
         raise JobError("job belongs to another sink")
     sql = job.get("sql")
-    validate_readonly_sql(sql)
+    if sink_read_only():
+        validate_readonly_sql(sql)
+    else:
+        # The operator turned the read-only posture off: keep only the transport
+        # checks, so a registered sink may run a single non-SELECT statement.
+        validate_statement(sql)
     max_rows = job.get("max_rows", DEFAULT_ROWS)
     if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= MAX_ROWS_CEILING:
         raise JobError("max_rows is out of range")

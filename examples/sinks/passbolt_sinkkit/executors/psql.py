@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from passbolt_sinkkit.errors import RemoteFailure, SinkError, SinkTimeout, TargetError
-from passbolt_sinkkit.guards.sql import wrap_readonly_query
+from passbolt_sinkkit.guards.sql import is_row_statement, sink_read_only, wrap_readonly_query
 
 MAX_RESULT_BYTES = 1_048_576
 MAX_STDERR_BYTES = 4_096
@@ -168,8 +168,18 @@ def _environment(
     sslmode: str,
     sslrootcert: str | None,
     appname: str,
+    read_only: bool = True,
 ) -> dict[str, str]:
     # A fresh dict: PGPASSWORD, PGOPTIONS or PGHOST from the caller never reach psql.
+    options = [
+        f"-c statement_timeout={int(statement_timeout_ms)}",
+        "-c lock_timeout=5000",
+        "-c idle_in_transaction_session_timeout=20000",
+    ]
+    if read_only:
+        # Only in read-only mode: the server-side transaction itself refuses writes,
+        # so a guard bypass would still not mutate anything.
+        options.insert(0, "-c default_transaction_read_only=on")
     env = {
         **_windows_system_variables(),
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -182,11 +192,7 @@ def _environment(
         "PGCLIENTENCODING": "UTF8",
         "PGTZ": "UTC",
         "PGDATESTYLE": "ISO",
-        "PGOPTIONS": (
-            "-c default_transaction_read_only=on "
-            f"-c statement_timeout={int(statement_timeout_ms)} "
-            "-c lock_timeout=5000 -c idle_in_transaction_session_timeout=20000"
-        ),
+        "PGOPTIONS": " ".join(options),
     }
     if sslrootcert:
         env["PGSSLROOTCERT"] = sslrootcert
@@ -300,10 +306,17 @@ def query(
     psql: str | None = None,
     appname: str = "passbolt-mcp-pg_ro",
 ) -> dict[str, Any]:
-    """Run one validated read-only statement through psql and return bounded rows."""
+    """Run one statement through psql; the guard decides whether writes are allowed."""
     binary = psql_path(psql)
     version = _version(binary)
-    wrapped = wrap_readonly_query(sql, max_rows)
+    read_only = sink_read_only()
+    # In read-only mode every statement is wrapped; otherwise only row-returning
+    # statements are, so the answer keeps the one-JSON-object-per-line format.
+    wrapped = (
+        wrap_readonly_query(sql, max_rows)
+        if read_only or is_row_statement(sql)
+        else sql.strip().rstrip(";")
+    )
     timeout_seconds = CONNECT_TIMEOUT_SECONDS + statement_timeout_ms / 1000 + CLIENT_GRACE_SECONDS
     directory = Path(tempfile.mkdtemp(prefix="passbolt-pg-"))
     os.chmod(directory, 0o700)
@@ -315,6 +328,7 @@ def query(
             sslmode=sslmode,
             sslrootcert=sslrootcert,
             appname=appname,
+            read_only=read_only,
         )
         code, stdout, stderr, capped = _run(
             binary, target, username, wrapped, env, timeout_seconds=timeout_seconds
@@ -361,4 +375,5 @@ def query(
         "truncated": truncated,
         "psql_version": version,
         "format": "json-rows",
+        "read_only": read_only,
     }

@@ -34,6 +34,11 @@ class ServiceConfig:
     passbolt_create_layout: str = "v5"
     passbolt_share_elicitation: str = "auto"
     passbolt_use_enabled: bool = False
+    # Read-only posture for sinks. Off (default): the registry is trusted as
+    # before and the pg sink keeps its SQL filters. On: use_secret refuses sinks
+    # not marked read_only in the registry, and pg jobs are held to SELECT-only
+    # with a read-only transaction.
+    sink_read_only: bool = False
     passbolt_selection_ttl_seconds: int = 600
     enabled: bool = True
     # Requests per sliding 60s window; 0 disables the local quota (cooldown still applies).
@@ -127,6 +132,7 @@ class ServiceConfig:
             passbolt_create_layout=os.environ.get("PASSBOLT_CREATE_LAYOUT", "v5").strip().lower(),
             passbolt_share_elicitation=os.environ.get("PASSBOLT_SHARE_ELICITATION", "auto").strip().lower(),
             passbolt_use_enabled=flag("PASSBOLT_USE_ENABLED"),
+            sink_read_only=flag("PASSBOLT_SINK_READ_ONLY"),
             enabled=flag("PASSBOLT_ENABLED", "true"),
             rate_limit=int(os.environ.get("PASSBOLT_RATE_LIMIT", "10")),
             passbolt_failure_cooldown_seconds=int(os.environ.get("PASSBOLT_FAILURE_COOLDOWN", "0")),

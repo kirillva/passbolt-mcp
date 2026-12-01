@@ -75,6 +75,7 @@ def _defaults(
             "login_fill.py",
             {
                 "kind": "secure_fill",
+                "read_only": False,
                 "timeout_seconds": 90,
                 "default_port": 443,
                 **command("login_fill", "login_fill.py", "--web-profiles", str(dest / "web-profiles.json")),
@@ -84,6 +85,7 @@ def _defaults(
             "pg_query.py",
             {
                 "kind": "secure_fill",
+                "read_only": True,
                 "timeout_seconds": 60,
                 "default_port": 5432,
                 "default_database": "postgres",
@@ -102,6 +104,7 @@ def _defaults(
             "pg_check.py",
             {
                 "kind": "secure_fill",
+                "read_only": True,
                 "timeout_seconds": 90,
                 "default_port": 5432,
                 "default_database": "postgres",
@@ -118,6 +121,7 @@ def _defaults(
             "android_fill.py",
             {
                 "kind": "secure_fill",
+                "read_only": False,
                 "timeout_seconds": 90,
                 "default_port": 5037,
                 "uri_schemes": ["android"],
@@ -130,6 +134,7 @@ def _defaults(
             "ssh_ops.py",
             {
                 "kind": "secure_fill",
+                "read_only": False,
                 "timeout_seconds": 120,
                 "default_port": 22,
                 "uri_schemes": ["ssh"],
@@ -145,6 +150,7 @@ def _defaults(
             "ssh_ops.py",
             {
                 "kind": "secure_fill",
+                "read_only": False,
                 "timeout_seconds": 120,
                 "default_port": 22,
                 "uri_schemes": ["ssh"],

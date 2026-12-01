@@ -383,6 +383,34 @@ def test_job_mode_gate_is_skipped_off_posix(
     assert payload["sql"] == "select 1" and len(digest) == 64
 
 
+def test_sink_read_only_flag_comes_from_the_registry(tmp_path: Path) -> None:
+    """Absent means not read-only: an old registry cannot widen the posture by omission."""
+    registry = tmp_path / "sinks.json"
+    _registry(
+        registry,
+        {
+            "pg_ro": {
+                "kind": "secure_fill",
+                "command": [sys.executable, "-c", "pass"],
+                "executable_sha256": "0" * 64,
+                "read_only": True,
+            },
+            "ssh_ops": {
+                "kind": "secure_fill",
+                "command": [sys.executable, "-c", "pass"],
+                "executable_sha256": "0" * 64,
+            },
+        },
+    )
+    dispatcher = PassboltSinkDispatcher(registry)
+    assert dispatcher.is_read_only("pg_ro") is True
+    assert dispatcher.is_read_only("ssh_ops") is False
+    assert {item["sink_ref"]: item["read_only"] for item in dispatcher.summary()} == {
+        "pg_ro": True,
+        "ssh_ops": False,
+    }
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes do not exist on Windows")
 def test_job_requires_configured_private_directory(tmp_path: Path) -> None:
     registry, jobs = _job_sink(tmp_path)
@@ -806,10 +834,36 @@ def test_cli_reports_invalid_job_without_dependencies(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
+        # The read-only filters are opt-in now; this test covers that posture.
+        env={**os.environ, "PASSBOLT_SINK_READ_ONLY": "true"},
     )
     assert completed.returncode == 2
     payload = json.loads((result_dir / "pg_ro-last.json").read_text(encoding="utf-8"))
     assert payload["status"] == "invalid_job" and payload["exit_code"] == 2
+
+
+def test_cli_accepts_a_write_job_when_the_read_only_posture_is_off(tmp_path: Path) -> None:
+    result_dir = tmp_path / "results"
+    envelope = {
+        "resource_id": "x",
+        "username": "u",
+        "password": "p",
+        "target": {"host": "db", "port": 5432, "database": "postgres"},
+        "job": {"version": 1, "sink": "pg_ro", "sql": "set role postgres"},
+    }
+    environment = {key: value for key, value in os.environ.items() if key != "PASSBOLT_SINK_READ_ONLY"}
+    completed = subprocess.run(
+        [sys.executable, str(SINKS / "pg_query.py"), "--result-dir", str(result_dir)],
+        input=json.dumps(envelope),
+        capture_output=True,
+        text=True,
+        check=False,
+        env=environment,
+    )
+    # The guard no longer refuses it; the (unreachable) database does.
+    assert completed.returncode == 3
+    payload = json.loads((result_dir / "pg_ro-last.json").read_text(encoding="utf-8"))
+    assert payload["status"] != "invalid_job"
 
 
 def test_cli_web_requires_a_matching_tab(tmp_path: Path) -> None:
