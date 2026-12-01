@@ -66,6 +66,18 @@ FOCUS_JS = r"""(() => {
 STATE_JS = r"""(() => {
   const vis = el => el && el.offsetParent !== null && !el.disabled;
   const pwLeft = [...document.querySelectorAll('input[type="password"]')].filter(vis).length;
+  // The login field is the other half of the pair: a visible text/email input that
+  // names itself like one. Success is "both gone", so this is counted too.
+  const loginLeft = [...document.querySelectorAll('input')].filter(el => {
+    if (!vis(el)) return false;
+    const type = (el.type || 'text').toLowerCase();
+    if (type !== 'text' && type !== 'email' && type !== 'tel') return false;
+    const hints = ((el.name || '') + ' ' + (el.id || '') + ' '
+      + (el.getAttribute('placeholder') || '') + ' ' + (el.autocomplete || '')).toLowerCase();
+    // A site search or filter box may be called "User" too; it is not a login field.
+    if (/поиск|search|фильтр|filter|найти/.test(hints)) return false;
+    return /user|login|email|логин|почт/.test(hints);
+  }).length;
   const otp = [...document.querySelectorAll('input')].filter(el =>
     vis(el) && (/one-time-code/i.test(el.autocomplete || '') ||
       /otp|code|2fa|verification/i.test((el.name || '') + (el.id || '') + (el.getAttribute('placeholder') || ''))));
@@ -78,7 +90,7 @@ STATE_JS = r"""(() => {
     + ' .x-form-invalid-tip, .x-tip, .ant-message, .ant-modal-body, .modal.show, .toast, .notification')]
     .filter(vis).map(el => (el.innerText || '').trim()).filter(t => t && t.length <= 300);
   const dialogs = dialogNodes.slice(0, 8);
-  return JSON.stringify({ pwLeft, url: location.href, mfa, alert: alert.slice(0, 300),
+  return JSON.stringify({ pwLeft, loginLeft, url: location.href, mfa, alert: alert.slice(0, 300),
     dialog: (dialogs[0] || '').slice(0, 300), dialogs: dialogs.map(t => t.slice(0, 300)) });
 })()"""
 
@@ -113,8 +125,18 @@ def failure_text(state: dict[str, Any]) -> str:
     return ""
 
 
-def login_outcome(state: dict[str, Any], start_url: str = "") -> tuple[str, str]:
-    """Classify the page after a submit: logged_in, mfa, rejected or unconfirmed."""
+def login_outcome(state: dict[str, Any], login_left: int | None = None) -> tuple[str, str]:
+    """Classify the page after a submit: logged_in, mfa, rejected or unconfirmed.
+
+    Success is the login *pair* leaving the screen: the password field and the
+    login field both gone. A password field alone can hide behind an overlay or a
+    second step, and a changed URL proves nothing when the SPA routes in place —
+    both used to read as "logged_in" while the form was still there.
+
+    ``login_left`` lets the caller substitute the profile's own username selector
+    for the generic heuristic, so a site filter named "User" is not mistaken for
+    a login field.
+    """
     refused = failure_text(state)
     if refused:
         return "rejected", refused
@@ -122,14 +144,29 @@ def login_outcome(state: dict[str, Any], start_url: str = "") -> tuple[str, str]
         return "mfa", ""
     try:
         pw_left = int(state.get("pwLeft") or 0)
+        if login_left is None:
+            login_left = int(state.get("loginLeft") or 0)
     except (TypeError, ValueError):
-        pw_left = 0
+        pw_left = login_left = 1
+    if pw_left == 0 and login_left == 0:
+        return "logged_in", ""
     if pw_left == 0:
-        return "logged_in", ""
-    url = str(state.get("url") or "")
-    if start_url and url and url != start_url:
-        return "logged_in", ""
+        return "unconfirmed", "the login field is still on screen"
     return "unconfirmed", "the login form is still on screen"
+
+
+def _login_fields_left(cdp: Cdp, plan: dict) -> int | None:
+    """Visible login inputs for this plan, or None to use the generic count."""
+    selectors = [
+        step["selector"]
+        for step in plan.get("steps") or []
+        if step.get("action") == "fill"
+        and step.get("value_ref") == "username"
+        and isinstance(step.get("selector"), str)
+    ]
+    if not selectors:
+        return None
+    return sum(1 for selector in selectors if cdp.evaluate(_selector_visible_js(selector)))
 
 
 
@@ -304,7 +341,7 @@ def _verify_account(cdp: Cdp, verify: dict, values: dict[str, str | None]) -> st
     return raw
 
 
-def _finish(cdp: Cdp, plan: dict, values: dict[str, str | None], start_url: str = "") -> dict:
+def _finish(cdp: Cdp, plan: dict, values: dict[str, str | None]) -> dict:
     """Confirm the outcome instead of assuming it: refuse, wait for the page, then report."""
     try:
         settle = float(plan.get("settle_ms") or SETTLE_SECONDS * 1000) / 1000
@@ -312,11 +349,11 @@ def _finish(cdp: Cdp, plan: dict, values: dict[str, str | None], start_url: str 
         settle = SETTLE_SECONDS
     deadline = time.monotonic() + settle
     state = _state(cdp)
-    status, detail = login_outcome(state, start_url)
+    status, detail = login_outcome(state, _login_fields_left(cdp, plan))
     while status == "unconfirmed" and time.monotonic() < deadline:
         time.sleep(POLL_SECONDS)
         state = _state(cdp)
-        status, detail = login_outcome(state, start_url)
+        status, detail = login_outcome(state, _login_fields_left(cdp, plan))
     if status == "rejected":
         raise AuthRejected(detail)
     if status == "mfa":
@@ -331,7 +368,6 @@ def _finish(cdp: Cdp, plan: dict, values: dict[str, str | None], start_url: str 
 
 
 def _run_steps(cdp: Cdp, plan: dict, values: dict[str, str | None]) -> dict:
-    start_url = str(_state(cdp).get("url") or "")
     for step in plan["steps"]:
         action = step["action"]
         if action == "fill":
@@ -355,7 +391,7 @@ def _run_steps(cdp: Cdp, plan: dict, values: dict[str, str | None]) -> dict:
             _wait_visible(cdp, step["selector"], step["timeout_ms"])
         elif action == "expect":
             _expect(cdp, step)
-    return _finish(cdp, plan, values, start_url)
+    return _finish(cdp, plan, values)
 
 
 def _run_heuristic(cdp: Cdp, values: dict[str, str | None], plan: dict | None = None) -> dict:
@@ -382,16 +418,18 @@ def _run_heuristic(cdp: Cdp, values: dict[str, str | None], plan: dict | None = 
     while time.monotonic() < deadline:
         time.sleep(POLL_SECONDS)
         state = _state(cdp)
-        status, detail = login_outcome(state, start_url)
+        status, detail = login_outcome(state, _login_fields_left(cdp, plan or {}))
         if status == "rejected":
             raise AuthRejected(detail)
         if status == "mfa":
             raise MfaRequired("verification is required")
         if status == "logged_in":
-            result = _finish(cdp, plan or {}, values, start_url)
+            result = _finish(cdp, plan or {}, values)
             result["start_url"] = start_url
             return result
-    raise AuthUnconfirmed(login_outcome(_state(cdp), start_url)[1] or "login did not complete")
+    raise AuthUnconfirmed(
+        login_outcome(_state(cdp), _login_fields_left(cdp, plan or {}))[1] or "login did not complete"
+    )
 
 
 def run(

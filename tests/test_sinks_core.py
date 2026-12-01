@@ -643,32 +643,38 @@ def test_web_guard_is_data_driven() -> None:
         web_guard.validate_step({"action": "fill", "selector": "#x", "value_ref": "secret"})
 
 
-def test_login_outcome_refuses_to_call_a_still_visible_form_a_success() -> None:
-    """A toolkit dialog with no ARIA role is still the site saying no."""
-    assert web_exec.login_outcome({"pwLeft": 0, "url": "https://a/app"}, "https://a/login") == (
+def test_login_outcome_requires_the_whole_login_pair_to_disappear() -> None:
+    """Success is the login pair leaving the screen, not one field or a route change."""
+    assert web_exec.login_outcome({"pwLeft": 0, "loginLeft": 0, "url": "https://a/app"}) == (
         "logged_in",
         "",
     )
-    assert web_exec.login_outcome({"pwLeft": 1, "url": "https://a/app"}, "https://a/login") == (
-        "logged_in",
-        "",
-    )
-    assert web_exec.login_outcome({"pwLeft": 1, "url": "https://a/#home"}, "https://a/#home")[0] == (
+    # A routing change with the form still on screen proves nothing.
+    assert web_exec.login_outcome({"pwLeft": 1, "loginLeft": 1, "url": "https://a/app"})[0] == (
         "unconfirmed"
     )
+    # The password hidden behind an overlay while the login field stays is not a sign-in.
+    assert web_exec.login_outcome({"pwLeft": 0, "loginLeft": 1, "url": "https://a/#home"})[0] == (
+        "unconfirmed"
+    )
+    assert "login field" in web_exec.login_outcome({"pwLeft": 0, "loginLeft": 1})[1]
+    # The profile's own selector wins over the generic count (a filter named "User"
+    # is not a login field, and vice versa).
+    assert web_exec.login_outcome({"pwLeft": 0, "loginLeft": 3}, 0) == ("logged_in", "")
+    assert web_exec.login_outcome({"pwLeft": 0, "loginLeft": 0}, 1)[0] == "unconfirmed"
 
     refused = web_exec.login_outcome(
         {
             "pwLeft": 1,
+            "loginLeft": 1,
             "url": "https://a/#home",
             "dialog": "Ошибка авторизации Неверный логин или пароль OK",
-        },
-        "https://a/#home",
+        }
     )
     assert refused[0] == "rejected" and "Неверный логин" in refused[1]
 
     # A dialog that carries no refusal wording is not evidence of a rejection.
-    assert web_exec.login_outcome({"pwLeft": 1, "url": "u", "dialog": "Сессия продлена"}, "u")[0] == (
+    assert web_exec.login_outcome({"pwLeft": 1, "loginLeft": 1, "dialog": "Сессия продлена"})[0] == (
         "unconfirmed"
     )
     # On the real stand the login window is listed before its message box, so reading the
@@ -676,21 +682,21 @@ def test_login_outcome_refuses_to_call_a_still_visible_form_a_success() -> None:
     ordered = web_exec.login_outcome(
         {
             "pwLeft": 1,
+            "loginLeft": 1,
             "url": "http://demo/#home",
             "dialog": "Авторизация Логин: Пароль: Войти",
             "dialogs": [
                 "Авторизация\nЛогин:\t\nПароль:\t\nВойти",
                 "Ошибка авторизации\nНеверный логин или пароль\nOK",
             ],
-        },
-        "http://demo/#home",
+        }
     )
     assert ordered[0] == "rejected" and "Неверный логин или пароль" in ordered[1]
     # An explicit alert counts even without auth wording; a challenge outranks both.
-    assert web_exec.login_outcome({"pwLeft": 1, "url": "u", "alert": "server said no"}, "u")[0] == (
+    assert web_exec.login_outcome({"pwLeft": 1, "loginLeft": 1, "alert": "server said no"})[0] == (
         "rejected"
     )
-    assert web_exec.login_outcome({"pwLeft": 1, "url": "u", "mfa": True})[0] == "mfa"
+    assert web_exec.login_outcome({"pwLeft": 1, "loginLeft": 1, "mfa": True})[0] == "mfa"
     assert exit_code_for("rejected") == 8 and exit_code_for("unconfirmed") == 8
 
 

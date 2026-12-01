@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+A web login is confirmed by the whole login pair disappearing:
+
+- `login_outcome()` treated "no password field" as success, and a changed URL as well, so an
+  SPA that routes in place while the login form stays open — or a password field that merely
+  went behind an overlay — read as `logged_in`. Success now requires both the password field
+  and the login field to be gone; otherwise the sink keeps waiting and then reports
+  `unconfirmed`. The profile's own username selector is used when it has one, so a site filter
+  named "User" is not mistaken for a login field; the generic heuristic skips search/filter
+  boxes. The URL no longer decides anything (it stays in the result as `start_url`).
+
 Android login works on Android 17 in the foreground check:
 
 - `android_fill` now takes the foreground package from the on-device service (`d.info`,
