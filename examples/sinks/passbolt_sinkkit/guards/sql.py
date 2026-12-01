@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 
 from passbolt_sinkkit.errors import JobError
@@ -147,16 +146,6 @@ def _strip_literals(sql: str) -> str:
     return "".join(out)
 
 
-def sink_read_only() -> bool:
-    """Whether the SQL filters apply. The server passes its posture explicitly.
-
-    Opt-in: an unset variable keeps the previous behaviour, so an existing
-    registry keeps running exactly as before until the operator turns it on.
-    """
-    value = os.environ.get("PASSBOLT_SINK_READ_ONLY", "false").strip().lower()
-    return value in {"1", "true", "yes", "on"}
-
-
 def _parsed(sql: str) -> list[str]:
     """Transport checks shared by both modes: one statement, no meta-commands."""
     if not isinstance(sql, str) or not sql.strip():
@@ -225,7 +214,13 @@ def wrap_readonly_query(sql: str, max_rows: int) -> str:
     return f'SELECT row_to_json("_pb")::text FROM ({body}) AS "_pb" LIMIT {int(max_rows) + 1}'
 
 
-def validate_pg_job(job: object) -> dict:
+def validate_pg_job(job: object, *, read_only: bool = True, sink_name: str = "pg_ro") -> dict:
+    """Validate one PostgreSQL job.
+
+    ``read_only`` is a property of the sink, not of the server: the read sink runs
+    this with True, the write sink passes False explicitly, and the job must name
+    the sink it was written for.
+    """
     if not isinstance(job, dict):
         raise JobError("job must be an object")
     allowed = {"version", "sink", "sql", "max_rows", "statement_timeout_ms"}
@@ -233,17 +228,17 @@ def validate_pg_job(job: object) -> dict:
         raise JobError("job contains unsupported fields")
     if job.get("version") != 1:
         raise JobError("job version must be 1")
-    if job.get("sink") != "pg_ro":
+    if job.get("sink") != sink_name:
         raise JobError("job belongs to another sink")
     sql = job.get("sql")
     if not isinstance(sql, str) or not sql.strip():
         raise JobError("sql is required")
     if len(sql.encode("utf-8")) > MAX_SQL_BYTES:
         raise JobError("sql is too large")
-    if sink_read_only():
+    if read_only:
         validate_readonly_sql(sql)
-    # Without the posture the guard does not inspect the SQL at all: it reaches
-    # psql as written, multiple statements and psql meta-commands included.
+    # The write sink does not inspect the SQL at all: it reaches psql as written,
+    # multiple statements and psql meta-commands included.
     max_rows = job.get("max_rows", DEFAULT_ROWS)
     if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= MAX_ROWS_CEILING:
         raise JobError("max_rows is out of range")

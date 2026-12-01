@@ -1329,13 +1329,6 @@ def register_tools(server: Any, runtime: Any) -> None:
         if sink_ref not in policy.sink_refs:
             await _passbolt_audit("passbolt:use", "use_secret", "sink_policy_denied")
             raise PermissionError("Passbolt sink policy denied")
-        if settings.sink_read_only and not adapter.sinks.is_read_only(sink_ref):
-            # Read-only posture: a sink that can change remote state is refused
-            # outright, before the vault is asked for a secret.
-            await _passbolt_audit(
-                "passbolt:use", "use_secret", "sink_read_only_denied", sink_ref=sink_ref
-            )
-            raise PermissionError("Passbolt sink is not read-only")
         try:
             identifier = UUID(selection_id)
         except ValueError as exc:

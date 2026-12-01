@@ -22,7 +22,7 @@ from typing import Any
 
 from passbolt_sinkkit import runtime
 from passbolt_sinkkit.errors import RemoteFailure, SinkError, SinkTimeout, TargetError
-from passbolt_sinkkit.guards.sql import is_row_statement, sink_read_only, wrap_readonly_query
+from passbolt_sinkkit.guards.sql import is_row_statement, wrap_readonly_query
 
 MAX_RESULT_BYTES = 1_048_576
 MAX_STDERR_BYTES = 4_096
@@ -273,11 +273,11 @@ def query(
     sslrootcert: str | None = None,
     psql: str | None = None,
     appname: str = "passbolt-mcp-pg_ro",
+    read_only: bool = True,
 ) -> dict[str, Any]:
-    """Run one statement through psql; the guard decides whether writes are allowed."""
+    """Run one statement through psql; the sink's mode decides whether writes are allowed."""
     binary = psql_path(psql)
     version = _version(binary)
-    read_only = sink_read_only()
     # In read-only mode every statement is wrapped; otherwise only row-returning
     # statements are, so the answer keeps the one-JSON-object-per-line format.
     wrapped = (

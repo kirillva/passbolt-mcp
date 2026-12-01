@@ -385,7 +385,7 @@ def test_job_mode_gate_is_skipped_off_posix(
 
 
 def test_sink_read_only_flag_comes_from_the_registry(tmp_path: Path) -> None:
-    """Absent means not read-only: an old registry cannot widen the posture by omission."""
+    """A sink without a capability is treated as exec: an old registry cannot widen it."""
     registry = tmp_path / "sinks.json"
     _registry(
         registry,
@@ -394,7 +394,13 @@ def test_sink_read_only_flag_comes_from_the_registry(tmp_path: Path) -> None:
                 "kind": "secure_fill",
                 "command": [sys.executable, "-c", "pass"],
                 "executable_sha256": "0" * 64,
-                "read_only": True,
+                "capability": "query",
+            },
+            "pg_rw": {
+                "kind": "secure_fill",
+                "command": [sys.executable, "-c", "pass"],
+                "executable_sha256": "0" * 64,
+                "capability": "write",
             },
             "ssh_ops": {
                 "kind": "secure_fill",
@@ -404,11 +410,13 @@ def test_sink_read_only_flag_comes_from_the_registry(tmp_path: Path) -> None:
         },
     )
     dispatcher = PassboltSinkDispatcher(registry)
-    assert dispatcher.is_read_only("pg_ro") is True
-    assert dispatcher.is_read_only("ssh_ops") is False
-    assert {item["sink_ref"]: item["read_only"] for item in dispatcher.summary()} == {
-        "pg_ro": True,
-        "ssh_ops": False,
+    assert dispatcher.capability("pg_ro") == "query"
+    assert dispatcher.capability("pg_rw") == "write"
+    assert dispatcher.capability("ssh_ops") == "exec"  # absent: fail closed
+    assert {item["sink_ref"]: item["capability"] for item in dispatcher.summary()} == {
+        "pg_ro": "query",
+        "pg_rw": "write",
+        "ssh_ops": "exec",
     }
 
 
@@ -841,36 +849,33 @@ def test_cli_reports_invalid_job_without_dependencies(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
-        # The read-only filters are opt-in now; this test covers that posture.
-        env={**os.environ, "PASSBOLT_SINK_READ_ONLY": "true"},
     )
     assert completed.returncode == 2
     payload = json.loads((result_dir / "pg_ro-last.json").read_text(encoding="utf-8"))
     assert payload["status"] == "invalid_job" and payload["exit_code"] == 2
 
 
-def test_cli_accepts_a_write_job_when_the_read_only_posture_is_off(tmp_path: Path) -> None:
+def test_cli_write_entry_accepts_the_same_job(tmp_path: Path) -> None:
+    """The write sink is a separate entry (--write) with its own job name."""
     result_dir = tmp_path / "results"
     envelope = {
         "resource_id": "x",
         "username": "u",
         "password": "p",
         "target": {"host": "db", "port": 5432, "database": "postgres"},
-        "job": {"version": 1, "sink": "pg_ro", "sql": "set role postgres"},
+        "job": {"version": 1, "sink": "pg_rw", "sql": "set role postgres"},
     }
-    environment = {key: value for key, value in os.environ.items() if key != "PASSBOLT_SINK_READ_ONLY"}
     completed = subprocess.run(
-        [sys.executable, str(SINKS / "pg_query.py"), "--result-dir", str(result_dir)],
+        [sys.executable, str(SINKS / "pg_query.py"), "--result-dir", str(result_dir), "--write"],
         input=json.dumps(envelope),
         capture_output=True,
         text=True,
         check=False,
-        env=environment,
     )
     # The guard no longer refuses it; the (unreachable) database does.
     assert completed.returncode == 3
-    payload = json.loads((result_dir / "pg_ro-last.json").read_text(encoding="utf-8"))
-    assert payload["status"] != "invalid_job"
+    payload = json.loads((result_dir / "pg_rw-last.json").read_text(encoding="utf-8"))
+    assert payload["status"] != "invalid_job" and payload["sink"] == "pg_rw"
 
 
 def test_cli_web_requires_a_matching_tab(tmp_path: Path) -> None:

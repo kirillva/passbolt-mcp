@@ -5,8 +5,8 @@
 A web login is confirmed by the whole login pair disappearing:
 
 - `login_outcome()` treated "no password field" as success, and a changed URL as well, so an
-  SPA that routes in place while the login form stays open — or a password field that merely
-  went behind an overlay — read as `logged_in`. Success now requires both the password field
+  SPA that routes in place while the login form stays open вЂ” or a password field that merely
+  went behind an overlay вЂ” read as `logged_in`. Success now requires both the password field
   and the login field to be gone; otherwise the sink keeps waiting and then reports
   `unconfirmed`. The profile's own username selector is used when it has one, so a site filter
   named "User" is not mistaken for a login field; the generic heuristic skips search/filter
@@ -19,7 +19,7 @@ Android login works on Android 17 in the foreground check:
   publish `currentPackageName`. On Android 17 `dumpsys window windows` no longer prints
   `mCurrentFocus` and `dumpsys activity activities` renamed the field to `topResumedActivity`,
   so adbutils 2.12.0 fell through to `dumpsys activity top` and matched a leftover task in the
-  stack (a background calendar task, in the field case) — the sink refused a screen that was
+  stack (a background calendar task, in the field case) вЂ” the sink refused a screen that was
   already correct. If the service cannot answer at all, the sink reconnects once and then
   refuses instead of typing into a window it cannot name. The success result reports its
   activity from the same source.
@@ -37,20 +37,19 @@ Sink package split into security, functionality and platform layers:
 - tests now patch the single `runtime` seam (`posix_mode_gate`, `is_windows`, `fcntl`/`msvcrt`)
   instead of three module-local copies, and the web lock test exercises `runtime` directly.
 
-Read-only posture for sinks, on request:
+PostgreSQL has two entries, so "read" and "write" are separate decisions:
 
-- `PASSBOLT_SINK_READ_ONLY=1` makes `passbolt_use_secret` refuse any sink the registry does not
-  mark `read_only` — a login form, an Android tap, an SSH command — before the vault hands over a
-  secret; the refusal is audited as `sink_read_only_denied`. Off by default, so an existing registry
-  keeps working unchanged.
-- the PostgreSQL sinks apply their SQL filters only in that mode: one `SELECT`/`WITH`/`TABLE`/`VALUES`
-  statement, the deny lists, a read-only transaction and the bounded wrapper. With the flag off the guard
-  does not inspect the SQL at all — multiple statements, `DO` blocks, function bodies and psql
-  meta-commands reach psql as written, so `\!` would run a shell command on the sink host. A `SELECT`
-  is still wrapped in that mode because the wrapper is the answer format.
-- `sinks.json` gains a per-sink `read_only` flag (`pg_ro`/`pg_exec` true, the rest false); absent
-  means false, so an old registry cannot widen the posture by omission. `install_sinks.py` writes
-  it, `passbolt_status` reports it, and the server forwards the posture to the sink process.
+- new `pg_rw` sink: the same `pg_query.py` started with `--write`, so it applies no SQL filters at
+  all — any single script reaches psql, `DO` blocks, function bodies and meta-commands included
+  (`\!` runs a shell command on the sink host). `pg_ro` keeps the read-only filters unconditionally.
+  A job names its sink (`"sink": "pg_ro"` / `"pg_rw"`), so the two entries cannot be mixed up, and the
+  write entry writes its result to `pg_rw-last.json`.
+- `PASSBOLT_SINK_READ_ONLY` is gone: a posture flag cannot express "login fills yes, SSH no, SQL
+  writes no". Allow or deny sinks per binding with `sink_refs` in the sink policy; the server refuses
+  an unlisted sink with `sink_policy_denied` before the vault hands over a secret.
+- `sinks.json` entries carry a `capability` (`ui`, `query`, `write`, `exec`) instead of `read_only`;
+  it is informational (`passbolt_status` shows it) and missing means `exec`. `install_sinks.py`
+  writes it and drops the stale `read_only` key on upgrade.
 
 ## 0.11.4
 
@@ -99,8 +98,8 @@ Windows follow-ups, and documentation that stops blaming the vault for a local w
 - doctor: the `job_dir` custody check no longer applies POSIX mode bits on Windows, where NTFS ACLs
   carry custody; `sink_configuration` no longer reports `false` for a private directory.
 - `docs/RUNTIME.md`: the local sliding window is an operator setting (`PASSBOLT_RATE_LIMIT`, off with
-  `0`); a vault `429` is always honoured. Removed the promise that a timeout sets a cooldown —
-  `PASSBOLT_FAILURE_COOLDOWN` defaults to `0`, so it does not — and documented that variable.
+  `0`); a vault `429` is always honoured. Removed the promise that a timeout sets a cooldown вЂ”
+  `PASSBOLT_FAILURE_COOLDOWN` defaults to `0`, so it does not вЂ” and documented that variable.
 - `docs/TOOL_LOG.md`: `provider_rate_limited` means a vault `429` (respect `Retry-After`) or the
   operator's own window, not automatically "the model calls too often".
 
@@ -128,19 +127,19 @@ Windows support, without giving up the POSIX install:
 
 ## 0.10.8
 
-- A provider timeout or transport failure cooled the whole vault down for 60 s, so every tool — even
-  a metadata search — answered `provider_rate_limited` until it expired. Our own backoff is now
+- A provider timeout or transport failure cooled the whole vault down for 60 s, so every tool вЂ” even
+  a metadata search вЂ” answered `provider_rate_limited` until it expired. Our own backoff is now
   short and configurable (`PASSBOLT_FAILURE_COOLDOWN`, seconds, default 10, `0` disables), while a
   provider 429 keeps its `Retry-After`. Operator-exempt metadata reads
-  (`PASSBOLT_RATE_LIMIT_EXEMPT_READ_ONLY`) skip our backoff — an agent can still re-read state after
-  a failure — but not a 429, because that one the vault asked for.
+  (`PASSBOLT_RATE_LIMIT_EXEMPT_READ_ONLY`) skip our backoff вЂ” an agent can still re-read state after
+  a failure вЂ” but not a 429, because that one the vault asked for.
 - The cooldown error reports the real remaining seconds instead of a hardcoded 60.
 
 ## 0.10.7
 
 - android_fill checks for the login form before typing: if the app is already signed in (or shows
   another screen) it answers `form_error` with "login form is not visible" right away instead of
-  waiting out the whole classification as `timeout`. The window is `login_wait_ms` (0–15000, default
+  waiting out the whole classification as `timeout`. The window is `login_wait_ms` (0вЂ“15000, default
   3000) per profile.
 - The heuristic resolves the two fields and the submit control first and only then types, so an
   unrecognised screen is refused without putting a password into whatever widget comes first.
@@ -169,13 +168,13 @@ Windows support, without giving up the POSIX install:
 - The android sink decides by the login form, not by the app's wording: a successful sign-in
   removes the login fields, so a form still on screen after the timeout is reported as `rejected`
   ("the login fields are still on screen") instead of `unconfirmed`. A visible app error text is
-  still kept in `detail`, but the outcome never depends on it — no toast reading, no wording
+  still kept in `detail`, but the outcome never depends on it вЂ” no toast reading, no wording
   matching that breaks when a stand changes its message.
 
 ## 0.10.2
 
 - The android sink no longer requires the field to read back the exact typed text: a password
-  field answers with its mask ("••••") and some apps change the login case, so the strict compare
+  field answers with its mask ("вЂўвЂўвЂўвЂў") and some apps change the login case, so the strict compare
   turned a successful fill into `form_error`. An empty readback is still a failure; the value is
   never compared or logged.
 
@@ -190,7 +189,7 @@ Windows support, without giving up the POSIX install:
   `android://<package>[/<Activity>]`; the app must be in the foreground (the sink refuses to steal
   focus from another package), selectors come from `android-profiles.json` (text/resource-id/class/
   description/absolute xpath, fill/click/press/wait, `verify` present|absent), and the generic
-  heuristic covers a two-field login form. Outcomes reuse the web sink vocabulary — `logged_in`,
+  heuristic covers a two-field login form. Outcomes reuse the web sink vocabulary вЂ” `logged_in`,
   `rejected` with the app's own wording, `unconfirmed`, `mfa_required`. The password is typed via
   the accessibility `set_text` call, never `adb shell input text`, so it cannot leak through a
   process list on the host.
@@ -202,7 +201,7 @@ Windows support, without giving up the POSIX install:
 - `passbolt_create_resource` can now create legacy **v4** records
   (`PASSBOLT_CREATE_LAYOUT=v4`, or `resource_type="v4-default"` for one call): plaintext
   `name`/`username`/`uri`/`description` plus a secret encrypted for the service user, with no
-  metadata envelope — the same shape this vault's own UI produces, so it needs no metadata keys
+  metadata envelope вЂ” the same shape this vault's own UI produces, so it needs no metadata keys
   and stays editable by the server afterwards. Sharing at create time is refused (each recipient
   needs its own ciphertext): create the record, then grant access in the vault UI.
 - `resource_type` defaults to `auto` and follows the layout setting; unknown values are rejected.
@@ -214,7 +213,7 @@ Windows support, without giving up the POSIX install:
 - A configuration failure during a write (missing metadata private keys, an unusable record) now
   settles the attempt as `failed` instead of `pending`, and the custody error is raised as
   `ProviderConfigurationError` with an actionable hint. Previously such a call left a pending
-  digest that blocked every retry with the same request as "pending reconciliation" — the trap we
+  digest that blocked every retry with the same request as "pending reconciliation" вЂ” the trap we
   hit twice while migrating the demo record. Post-dispatch unknowns still stay pending.
 
 ## 0.9.6
@@ -226,7 +225,7 @@ Windows support, without giving up the POSIX install:
 
 - The local error log keeps the message of every failure this project authors (`ValueError`,
   `ProviderError`, `ProviderResponseError`), not only validation ones. Those strings are static
-  and secret-free — provider payloads never become messages — and without them a failed write read
+  and secret-free вЂ” provider payloads never become messages вЂ” and without them a failed write read
   as "provider_response_invalid" with no clue which check refused it.
 
 ## 0.9.4
@@ -256,7 +255,7 @@ Windows support, without giving up the POSIX install:
 
 - The v4 update sends no `secrets` field at all. Passbolt validates the secret list strictly on
   that endpoint (the first attempt answered HTTP 400 "Could not validate resource data" with
-  `secrets` flagged), and it replaces the list when present — so a metadata-only PUT is the safe
+  `secrets` flagged), and it replaces the list when present вЂ” so a metadata-only PUT is the safe
   shape: the ciphertext stays untouched, verified by reading the record back after a live update.
 
 ## 0.9.0
@@ -265,14 +264,14 @@ Windows support, without giving up the POSIX install:
   which is what a vault that was never migrated stores: `name`, `username`, `uri` and
   `description` change, untouched fields are re-sent from the stored resource so a partial PUT
   cannot blank them, and `uri` is capped at the v4 limit of 255 characters. Secrets are neither
-  decrypted nor re-encrypted — the ciphertext read from the vault is sent back verbatim, so a
+  decrypted nor re-encrypted вЂ” the ciphertext read from the vault is sent back verbatim, so a
   metadata edit can never lose somebody's password. Password rotation on v4 is refused
   (`secret_source`): that stays a vault UI action. This is what unblocks writing a proper scheme
   into an old bare-host URI.
 
 ## 0.8.6
 
-- The local error log records `detail` for validation failures — the message this project authored
+- The local error log records `detail` for validation failures вЂ” the message this project authored
   ("must be an http(s) site without credentials", "v5-default metadata has fields outside its
   schema"), bounded to 300 characters. Provider payloads and secrets still never reach it, but an
   operator can now see why a call was refused instead of only the exception class.
@@ -338,7 +337,7 @@ Windows support, without giving up the POSIX install:
   plain-HTTP delivery gate went with it. An existing `domain_hosts` stays advisory
   (`unlisted_host` in the audit) and `"domain_policy": "allowlist"` restores the old boundary.
   Migration note: an installation that relied on the old default now has write scope for any
-  vault host it can already read — set `allowlist` if that was intentional.
+  vault host it can already read вЂ” set `allowlist` if that was intentional.
 - `validate_v5_metadata` (write) accepts the standard schemes (`http`, `https`, `postgresql`,
   `postgres`, `ssh`) and still refuses credentials, query, fragment or a bare host.
 
@@ -357,7 +356,7 @@ Windows support, without giving up the POSIX install:
   `duration_ms` and a whitelisted argument shape. Never a password, `secret_source`, note, full
   URI or provider message, and a broken log never fails a call. `PASSBOLT_TOOL_LOG=0` disables
   it; `PASSBOLT_TOOL_LOG_PATH` relocates it inside `$HOME`. `scripts/tool_log_report.py` groups
-  the log by tool/code/hint and prints the argument shapes worth fixing in the guides — the
+  the log by tool/code/hint and prints the argument shapes worth fixing in the guides вЂ” the
   point of the file is better instructions, not another dashboard.
 
 ## 0.7.3
@@ -365,19 +364,19 @@ Windows support, without giving up the POSIX install:
 - The refusal check reads every visible dialog, not just the first. On a real stand the login
   window itself is a dialog and appears earlier in the DOM than the message box above it, so
   0.7.2 reported a refused credential as `unconfirmed` even though the site had said
-  "Неверный логин или пароль" out loud. `passbolt_use_secret` now returns `rejected` with the
+  "РќРµРІРµСЂРЅС‹Р№ Р»РѕРіРёРЅ РёР»Рё РїР°СЂРѕР»СЊ" out loud. `passbolt_use_secret` now returns `rejected` with the
   site's own sentence in `detail`.
 
 ## 0.7.2
 
 - Browser sinks confirm a login instead of declaring one. After the steps the sink looks for
-  the site's own refusal — an ARIA alert or a visible toolkit dialog reading like "Неверный
-  логин или пароль" / "invalid credentials" / "account is locked" — and returns
+  the site's own refusal вЂ” an ARIA alert or a visible toolkit dialog reading like "РќРµРІРµСЂРЅС‹Р№
+  Р»РѕРіРёРЅ РёР»Рё РїР°СЂРѕР»СЊ" / "invalid credentials" / "account is locked" вЂ” and returns
   `status: "rejected"` with that sentence in `detail`; when the login form is simply still on
   screen it returns `unconfirmed`. Both are non-zero outcomes, so a refused credential can no
   longer come back as `logged_in`: ExtJS-style message boxes carry no `role=alert` and were
   missed, and the absence of an alert was read as success. A profile can widen the
-  confirmation window with `settle_ms` (1000–30000 ms, default 6000).
+  confirmation window with `settle_ms` (1000вЂ“30000 ms, default 6000).
 
 ## 0.7.1
 
@@ -386,13 +385,13 @@ Windows support, without giving up the POSIX install:
   `http://host` and a bare `host` are the same site, path/query/fragment are dropped
   instead of refused, and a hint may name a parent domain (`it-serv.ru` also lists
   `demo.it-serv.ru`). Ranking reports it as `domain_match` or `domain_suffix_match`, and
-  several matches still come back as `candidates` for the caller to choose from — the
+  several matches still come back as `candidates` for the caller to choose from вЂ” the
   hint only filters metadata, the delivery target stays the record URI. Credentials and
   non-HTTP schemes in a hint remain invalid.
 - A record URI may be plain HTTP when the operator says so: `"allow_insecure_uri": true`
   on one sink, or `PASSBOLT_ALLOW_INSECURE_HTTP=1` for all of them. `http://` derives
   port 80 (an explicit port still wins, other schemes keep `default_port`), and a browser
-  sink follows the tab the browser upgraded — 80 and 443 on the same host are one site,
+  sink follows the tab the browser upgraded вЂ” 80 and 443 on the same host are one site,
   any other port is not. Plain-HTTP delivery also requires the host in `domain_hosts`
   (`plain_http_denied` in the audit); HTTPS records and the write-side origin policy are
   unchanged. The delivery envelope gains a `scheme` field.
@@ -404,7 +403,7 @@ Windows support, without giving up the POSIX install:
 
 - Update checks can follow a downstream feed: `PASSBOLT_UPDATE_REPOSITORY` selects whose releases
   or tags are compared (default `zai-one/passbolt-mcp`) and is validated before it reaches any URL,
-  result or model-facing text — a malformed value makes no request and reports `status: "unknown"`
+  result or model-facing text вЂ” a malformed value makes no request and reports `status: "unknown"`
   instead of "up to date". `PASSBOLT_UPDATE_COMMAND` names the operator's own update command: it
   becomes `install_method: "operator_script"` and the suggested `update_command`, so callers are
   never told to install an artifact that lacks the operator's changes. The cache is now bound to the
@@ -450,7 +449,7 @@ Windows support, without giving up the POSIX install:
 
 ## 0.6.0
 
-- Optional lazy tool loading (`PASSBOLT_TOOL_LOADING=eager|lazy`, default `eager` = unchanged): lazy lists a small core plus `passbolt_enable_toolsets` (toolsets with one-line description and token cost); enabling registers the tools at runtime and sends `notifications/tools/list_changed`. Allowlists, read-only mode and approval gates still apply. Setup wizard asks eager vs lazy. Startup tokens (tools/list + instructions, ≈chars/4): eager ≈2448, lazy ≈1048. Scope: enablement is per MCP session (FastMCP session visibility), so one client's enabled toolsets never appear for another. The HTTP transport here is stateless (every request is its own session), so enabled toolsets do not persist there: for shared HTTP use `eager` or `PASSBOLT_TOOLSETS`. README lazy section lists verified `tools/list_changed` client support with sources.
+- Optional lazy tool loading (`PASSBOLT_TOOL_LOADING=eager|lazy`, default `eager` = unchanged): lazy lists a small core plus `passbolt_enable_toolsets` (toolsets with one-line description and token cost); enabling registers the tools at runtime and sends `notifications/tools/list_changed`. Allowlists, read-only mode and approval gates still apply. Setup wizard asks eager vs lazy. Startup tokens (tools/list + instructions, в‰€chars/4): eager в‰€2448, lazy в‰€1048. Scope: enablement is per MCP session (FastMCP session visibility), so one client's enabled toolsets never appear for another. The HTTP transport here is stateless (every request is its own session), so enabled toolsets do not persist there: for shared HTTP use `eager` or `PASSBOLT_TOOLSETS`. README lazy section lists verified `tools/list_changed` client support with sources.
 - `passbolt_move_folder` (PUT /move/folder) and `passbolt_unshare` (share `{id, delete:true}`, owner permissions kept, resources simulated first) in the opt-in `organize` toolset, both approval-gated.
 - Shares now ask the user through MCP elicitation right before an approved share executes
   (`passbolt_share_resource`, create resource/folder with `share_with_*`); decline/cancel aborts and is
@@ -475,7 +474,7 @@ Windows support, without giving up the POSIX install:
 ## 0.5.0
 
 - License: LicenseRef-ZAI-ONE 2.0 (source-available). Free install and use for yourself and your organisation, including commercial work; issues and pull requests welcome; copying code into other projects, redistribution, embedding and competing hosted services need written permission. Earlier releases keep their LicenseRef-ZAI-ONE 1.0 terms (see NOTICE). README first screen: one-line scope, why this MCP, maintenance and update check.
-- Agent layer: router `instructions` (≤1200 chars: secrets never in chat, sink flow, operator approvals), compact template descriptions and titles; all descriptions ASCII.
+- Agent layer: router `instructions` (в‰¤1200 chars: secrets never in chat, sink flow, operator approvals), compact template descriptions and titles; all descriptions ASCII.
 - Toolsets `meta`, `read`, `use`, `write` (`PASSBOLT_TOOLSETS`, `PASSBOLT_TOOLS`, `PASSBOLT_DISABLED_TOOLS`, `PASSBOLT_READ_ONLY=1` = metadata reads only); `passbolt://toolsets`.
 - New read-only `passbolt_list_folders` (`GET /folders.json`; id, name, parent, personal; v5 names decrypted in custody; folder policy enforced).
 - Resources `passbolt://playbook`, `passbolt://guide/{security,sinks,errors}`; prompts `secret_handoff`, `access_review`.

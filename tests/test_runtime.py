@@ -68,8 +68,8 @@ class FixtureSinks:
     def requires_job(self, sink_ref):
         return False
 
-    def is_read_only(self, sink_ref):
-        return True
+    def capability(self, sink_ref):
+        return "ui"
 
     def load_job(self, sink_ref, job_ref):
         raise AssertionError("no job expected in this fixture")

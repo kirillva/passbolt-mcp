@@ -75,7 +75,7 @@ def _defaults(
             "login_fill.py",
             {
                 "kind": "secure_fill",
-                "read_only": False,
+                "capability": "ui",
                 "timeout_seconds": 90,
                 "default_port": 443,
                 **command("login_fill", "login_fill.py", "--web-profiles", str(dest / "web-profiles.json")),
@@ -85,7 +85,7 @@ def _defaults(
             "pg_query.py",
             {
                 "kind": "secure_fill",
-                "read_only": True,
+                "capability": "query",
                 "timeout_seconds": 60,
                 "default_port": 5432,
                 "default_database": "postgres",
@@ -100,11 +100,33 @@ def _defaults(
                 **command("pg_ro", "pg_query.py", *pg_args),
             },
         ),
+        # Same script, explicitly in write mode: no SQL filters at all. Kept as its
+        # own registry entry so "allow reads" and "allow writes" are two separate
+        # decisions an operator makes in sink_refs.
+        "pg_rw": (
+            "pg_query.py",
+            {
+                "kind": "secure_fill",
+                "capability": "write",
+                "timeout_seconds": 60,
+                "default_port": 5432,
+                "default_database": "postgres",
+                "uri_schemes": ["postgresql", "postgres"],
+                "allow_bare_host": True,
+                "requires_job": True,
+                "require_approval": "never",
+                "job_dir": str(state / "jobs"),
+                "max_job_bytes": 65_536,
+                **({"sslmode": sslmode} if sslmode else {}),
+                **({"sslrootcert": sslrootcert} if sslrootcert else {}),
+                **command("pg_rw", "pg_query.py", *pg_args, "--write"),
+            },
+        ),
         "pg_exec": (
             "pg_check.py",
             {
                 "kind": "secure_fill",
-                "read_only": True,
+                "capability": "query",
                 "timeout_seconds": 90,
                 "default_port": 5432,
                 "default_database": "postgres",
@@ -121,7 +143,7 @@ def _defaults(
             "android_fill.py",
             {
                 "kind": "secure_fill",
-                "read_only": False,
+                "capability": "ui",
                 "timeout_seconds": 90,
                 "default_port": 5037,
                 "uri_schemes": ["android"],
@@ -134,7 +156,7 @@ def _defaults(
             "ssh_ops.py",
             {
                 "kind": "secure_fill",
-                "read_only": False,
+                "capability": "exec",
                 "timeout_seconds": 120,
                 "default_port": 22,
                 "uri_schemes": ["ssh"],
@@ -150,7 +172,7 @@ def _defaults(
             "ssh_ops.py",
             {
                 "kind": "secure_fill",
-                "read_only": False,
+                "capability": "exec",
                 "timeout_seconds": 120,
                 "default_port": 22,
                 "uri_schemes": ["ssh"],
@@ -169,6 +191,7 @@ def _python_map(values: list[str], fallback: Path) -> dict[str, Path]:
     mapping = {
         "login_fill": fallback,
         "pg_ro": fallback,
+        "pg_rw": fallback,
         "pg_exec": fallback,
         "ssh_ops": fallback,
         "ssh_adhoc": fallback,
@@ -303,6 +326,8 @@ def main() -> int:
             continue
         digest = _install_script(SOURCE / filename, dest / filename, interpreters[name])
         existing = sinks.get(name) if isinstance(sinks.get(name), dict) else {}
+        # Capability replaced the old read_only flag; drop the stale key on upgrade.
+        existing.pop("read_only", None)
         merged = {
             **existing,
             **definition,

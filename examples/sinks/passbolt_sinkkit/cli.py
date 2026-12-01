@@ -44,6 +44,9 @@ def _parser(protocol: str) -> argparse.ArgumentParser:
         parser.add_argument("--sslmode", default="require")
         parser.add_argument("--sslrootcert")
         parser.add_argument("--psql")
+        # The read sink is the default; the write sink is a separate registry entry
+        # that says so in its command, so the two policies cannot be confused.
+        parser.add_argument("--write", action="store_true")
     elif protocol == "ssh":
         parser.add_argument("--profiles")
         parser.add_argument("--known-hosts", required=True)
@@ -75,7 +78,13 @@ def main(protocol: str | None = None, argv: list[str] | None = None) -> int:
     _utf8_stdio()
     args = _parser(protocol).parse_args(argv)
     workdir = Path(sys.argv[0]).resolve().parent
-    sink = "ssh_adhoc" if protocol == "ssh" and getattr(args, "adhoc", False) else PROTOCOLS[protocol]
+    if protocol == "ssh" and getattr(args, "adhoc", False):
+        sink = "ssh_adhoc"
+    elif protocol == "pg" and getattr(args, "write", False):
+        # A separate entry: the sink name is what the registry and the result file show.
+        sink = "pg_rw"
+    else:
+        sink = PROTOCOLS[protocol]
     result = Result(Path(args.result_dir) if args.result_dir else workdir / "results", sink)
     try:
         envelope = json.load(sys.stdin)
@@ -118,7 +127,8 @@ def main(protocol: str | None = None, argv: list[str] | None = None) -> int:
             result.update(**payload)
             return 0
         if protocol == "pg":
-            job = validate_pg_job(envelope.get("job"))
+            read_only = not bool(getattr(args, "write", False))
+            job = validate_pg_job(envelope.get("job"), read_only=read_only, sink_name=sink)
             payload = pg_executor.run(
                 target,
                 username,
@@ -127,6 +137,7 @@ def main(protocol: str | None = None, argv: list[str] | None = None) -> int:
                 sslmode=args.sslmode,
                 sslrootcert=args.sslrootcert,
                 psql_binary=args.psql,
+                read_only=read_only,
             )
             result.update(**payload)
             return 0

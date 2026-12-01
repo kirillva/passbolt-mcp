@@ -179,11 +179,11 @@ and open the other files on demand. Clients without skills get the same flows as
 `PASSBOLT_TOOLSETS=all` (default) or a comma list (see `passbolt://toolsets`); `PASSBOLT_TOOLS=a,b` adds single tools,
 `PASSBOLT_DISABLED_TOOLS=a,b` removes them, `PASSBOLT_READ_ONLY=1` removes every write/paid tool.
 
-`PASSBOLT_SINK_READ_ONLY=1` is the sink-side counterpart: `passbolt_use_secret` refuses sinks the registry does not
-mark `read_only` (a login form, an Android tap, an SSH command), and `pg_ro`/`pg_exec` keep their SQL filters —
-one `SELECT`-only statement, read-only transaction, bounded rows. Off by default: without it the guard does not
-inspect the SQL at all (multiple statements and psql meta-commands included), so the sink trusts whoever wrote the
-job file — and `\!` would run a shell command on the sink host.
+Sink safety is a property of the sink, not a global switch: `pg_ro` only ever runs read-only SQL, `pg_rw` is a
+separate registry entry that runs any SQL, `ssh_ops`/`ssh_adhoc` run commands on a remote host, and
+`login_fill`/`android_fill` type a credential into a form or an app screen. Allow or deny them per binding with
+`sink_refs` in the sink policy: a sink that is not listed is refused with `sink_policy_denied`, before the vault
+is asked for anything.
 
 ## Example requests
 

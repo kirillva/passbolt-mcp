@@ -127,7 +127,6 @@ def fake_psql(
 def test_query_keeps_the_password_off_argv_and_cleans_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PASSBOLT_SINK_READ_ONLY", "true")
     fake = fake_psql(
         tmp_path,
         rows=[{"id": 1, "name": "one"}, {"id": 2, "name": None}],
@@ -178,7 +177,9 @@ def test_query_keeps_the_password_off_argv_and_cleans_up(
     assert not Path(entry["passfile_path"]).parent.exists()
 
 
-def run_query(binary: Path | None, sql: str = "select 1", *, max_rows: int = 10) -> dict[str, Any]:
+def run_query(
+    binary: Path | None, sql: str = "select 1", *, max_rows: int = 10, read_only: bool = True
+) -> dict[str, Any]:
     return psql.query(
         TARGET,
         "postgres",
@@ -187,6 +188,7 @@ def run_query(binary: Path | None, sql: str = "select 1", *, max_rows: int = 10)
         max_rows=max_rows,
         statement_timeout_ms=1000,
         psql=str(binary),
+        read_only=read_only,
     )
 
 
@@ -209,7 +211,6 @@ def test_query_maps_psql_exit_codes(
 
 
 def test_query_bounds_rows_and_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PASSBOLT_SINK_READ_ONLY", "true")
     fake = fake_psql(
         tmp_path / "rows", rows=[{"n": 1}, {"n": 2}, {"n": 3}], monkeypatch=monkeypatch
     )
@@ -221,14 +222,13 @@ def test_query_bounds_rows_and_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert huge["truncated"] is True and huge["row_count"] <= 2
 
 
-def test_query_skips_the_read_only_filters_when_disabled(
+def test_query_skips_the_read_only_filters_in_write_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """PASSBOLT_SINK_READ_ONLY is opt-in: without it a write statement runs as given."""
-    monkeypatch.delenv("PASSBOLT_SINK_READ_ONLY", raising=False)
+    """The write sink runs the statement as given; the read sink is a different entry."""
     fake = fake_psql(tmp_path, monkeypatch=monkeypatch)
 
-    result = run_query(fake.binary, "update t set n = 1")
+    result = run_query(fake.binary, "update t set n = 1", read_only=False)
 
     [entry] = fake.calls
     assert entry["argv"][entry["argv"].index("-c") + 1] == "update t set n = 1"
@@ -237,14 +237,13 @@ def test_query_skips_the_read_only_filters_when_disabled(
     assert result["read_only"] is False
 
 
-def test_query_wraps_a_select_even_when_the_filters_are_off(
+def test_query_wraps_a_select_even_in_write_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The wrapper is the answer format here, not a safety gate."""
-    monkeypatch.setenv("PASSBOLT_SINK_READ_ONLY", "false")
     fake = fake_psql(tmp_path, rows=[{"n": 1}], monkeypatch=monkeypatch)
 
-    result = run_query(fake.binary, "select n from t")
+    result = run_query(fake.binary, "select n from t", read_only=False)
 
     [entry] = fake.calls
     assert entry["argv"][entry["argv"].index("-c") + 1].startswith('SELECT row_to_json("_pb")')
@@ -372,8 +371,8 @@ def test_guard_refuses_psql_meta_commands_and_wraps_for_bounded_json() -> None:
         assert wrapped.endswith("LIMIT 11")
 
 
-def test_pg_job_filters_follow_the_read_only_switch(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Off (default): the guard does not inspect the SQL; on: everything is refused but SELECT."""
+def test_pg_job_filters_follow_the_sink_mode() -> None:
+    """The read entry inspects the SQL; the write entry takes it as written."""
     job = {
         "version": 1,
         "sink": "pg_ro",
@@ -388,19 +387,29 @@ def test_pg_job_filters_follow_the_read_only_switch(monkeypatch: pytest.MonkeyPa
         "\\! whoami",
         "create function f() returns void as $$ begin perform 1; end $$ language plpgsql",
     )
-    monkeypatch.delenv("PASSBOLT_SINK_READ_ONLY", raising=False)
     for sql in wide_open:
-        assert validate_pg_job({**job, "sql": sql})["sql"] == sql
+        assert (
+            validate_pg_job(
+                {**job, "sql": sql, "sink": "pg_rw"}, read_only=False, sink_name="pg_rw"
+            )["sql"]
+            == sql
+        )
 
-    monkeypatch.setenv("PASSBOLT_SINK_READ_ONLY", "true")
     for sql in wide_open:
         with pytest.raises(JobError):
             validate_pg_job({**job, "sql": sql})
 
-    # The job envelope is validated in both modes.
-    monkeypatch.delenv("PASSBOLT_SINK_READ_ONLY", raising=False)
+    # A job names the sink it was written for, so the two entries cannot be swapped.
+    with pytest.raises(JobError, match="another sink"):
+        validate_pg_job({**job, "sink": "pg_rw"})
+    with pytest.raises(JobError, match="another sink"):
+        validate_pg_job({**job, "sql": "select 1"}, read_only=False, sink_name="pg_rw")
+
+    # The envelope is validated in both modes.
     with pytest.raises(JobError):
         validate_pg_job({**job, "sql": "  "})
+    with pytest.raises(JobError):
+        validate_pg_job({**job, "sql": "  ", "sink": "pg_rw"}, read_only=False)
 
 
 def test_row_format_detection_is_not_a_gate() -> None:

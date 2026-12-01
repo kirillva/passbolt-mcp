@@ -21,6 +21,7 @@ def run(
     sslmode: str = "require",
     sslrootcert: str | None = None,
     psql_binary: str | None = None,
+    read_only: bool = True,
 ) -> dict[str, Any]:
     result = psql.query(
         target,
@@ -32,7 +33,8 @@ def run(
         sslmode=sslmode,
         sslrootcert=sslrootcert,
         psql=psql_binary,
-        appname="passbolt-mcp-pg_ro",
+        appname="passbolt-mcp-pg_ro" if read_only else "passbolt-mcp-pg_rw",
+        read_only=read_only,
     )
     return {
         "status": "ok",

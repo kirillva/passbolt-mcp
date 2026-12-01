@@ -108,10 +108,19 @@ def _not_group_writable(mode: int) -> bool:
     return os.name == "nt" or not bool(mode & (stat.S_IWGRP | stat.S_IWOTH))
 
 
-def _sink_read_only() -> bool:
-    """Read-only posture forwarded to a sink; opt-in, so an old registry keeps working."""
-    value = os.environ.get("PASSBOLT_SINK_READ_ONLY", "false").strip().lower()
-    return value in {"1", "true", "yes", "on"}
+# Informational: what a sink does, so `passbolt_status` can show where a write
+# surface is. Enforcement comes from the sink identity (a read sink cannot write)
+# and the binding's sink_refs allowlist, not from this label.
+# - "ui"    — types a credential into a login form or an app screen
+# - "query" — read-only SQL
+# - "write" — arbitrary SQL
+# - "exec"  — runs commands on a remote host
+SINK_CAPABILITIES = frozenset({"ui", "query", "write", "exec"})
+
+
+def _capability(config: Mapping[str, Any]) -> str:
+    value = config.get("capability")
+    return value if isinstance(value, str) and value in SINK_CAPABILITIES else "exec"
 
 
 def _sink_environment() -> dict[str, str]:
@@ -119,9 +128,6 @@ def _sink_environment() -> dict[str, str]:
     environment = {
         "PATH": os.environ.get("PATH", ""),
         "LANG": "C.UTF-8",
-        # The sink applies its own SQL/action filters only in read-only mode, so the
-        # server must pass the posture explicitly: the child env is scrubbed.
-        "PASSBOLT_SINK_READ_ONLY": "true" if _sink_read_only() else "false",
     }
     if os.name == "nt":
         for key in (
@@ -1089,7 +1095,7 @@ class PassboltSinkDispatcher:
                     "require_approval": config.get("require_approval", "never"),
                     "uri_schemes": schemes,
                     "allow_bare_host": bare,
-                    "read_only": config.get("read_only") is True,
+                    "capability": _capability(config),
                 }
             )
         return result
@@ -1105,9 +1111,13 @@ class PassboltSinkDispatcher:
     def requires_job(self, sink_ref: str) -> bool:
         return bool(self.definition(sink_ref).get("requires_job"))
 
-    def is_read_only(self, sink_ref: str) -> bool:
-        """True only when the registry marks the sink read-only: absent means no."""
-        return self.definition(sink_ref).get("read_only") is True
+    def capability(self, sink_ref: str) -> str:
+        """What this sink may do: "ui", "query" or "exec".
+
+        Missing or unknown means "exec", so a registry written before capabilities
+        existed cannot widen the read-only posture by omission.
+        """
+        return _capability(self.definition(sink_ref))
 
     def approval_mode(self, sink_ref: str) -> str:
         value = self.definition(sink_ref).get("require_approval", "never")
