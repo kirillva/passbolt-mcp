@@ -1,16 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.11.4
 
-PostgreSQL and ssh jobs load on Windows again:
+PostgreSQL and ssh jobs load on Windows again, and the whole suite runs there:
 
 - adapter: `load_job()` gated a job file with a raw `st_mode & 0o077`, and Windows reports `0666`
   for every file, so `pg_ro`, `ssh_ops` and `ssh_adhoc` answered `provider_disabled` for any valid
   job while the audit recorded `invalid_job`. The check now uses the `_private_mode()` seam that
   `_document()` and `_job_path()` already apply: POSIX bits on Linux, ACL custody on Windows.
-- tests: the job tests that depend on `chmod` and symlinks stay strict on POSIX and are skipped
-  only where the platform cannot express them; the mode-gate test pins the seam instead of relying
-  on POSIX defaults, and the sink-installer test keeps its mode assertions on POSIX.
+- tests: the only checks skipped off POSIX are the ones the platform cannot express (`chmod`-
+  defined modes, symlinks without `SeCreateSymbolicLinkPrivilege`); every other assertion runs
+  everywhere. The mode-gate tests pin the seam instead of relying on platform defaults.
+- tests: the psql executor no longer needs an executable script as its fake. It replaces the
+  subprocess layer, so argv, the scrubbed environment, the `pgpass` handoff, exit-code mapping and
+  row bounding stay covered on Windows, where CreateProcess cannot run a shebang script. The tool
+  log test picks an override path that is really outside the profile (`%TEMP%` lives inside it on
+  Windows).
 
 ## 0.11.3
 
