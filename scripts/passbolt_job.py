@@ -59,14 +59,15 @@ def _sql(args: argparse.Namespace) -> str:
 
 
 def _pg(args: argparse.Namespace) -> dict[str, Any]:
+    sink = "pg_rw" if args.write else "pg_ro"
     job = {
         "version": 1,
-        "sink": "pg_ro",
+        "sink": sink,
         "sql": _sql(args),
         "max_rows": args.max_rows,
         "statement_timeout_ms": args.timeout_ms,
     }
-    validate_pg_job(job)
+    validate_pg_job(job, read_only=not args.write, sink_name=sink)
     return job
 
 
@@ -99,12 +100,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="kind", required=True)
 
-    pg = subparsers.add_parser("pg", help="read-only SQL job for pg_ro")
+    pg = subparsers.add_parser("pg", help="SQL job for pg_ro (default) or pg_rw (--write)")
     source = pg.add_mutually_exclusive_group(required=True)
     source.add_argument("--sql-file")
     source.add_argument("--sql")
     pg.add_argument("--max-rows", type=int, default=200)
     pg.add_argument("--timeout-ms", type=int, default=15_000)
+    pg.add_argument(
+        "--write",
+        action="store_true",
+        help="target pg_rw: any single statement, no SQL filters",
+    )
     pg.add_argument("--job-dir")
 
     ssh = subparsers.add_parser("ssh", help="commands/uploads job for ssh_ops")

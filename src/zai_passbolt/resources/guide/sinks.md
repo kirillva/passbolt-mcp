@@ -14,8 +14,20 @@ is taken from the Passbolt resource URI, so the agent cannot redirect a credenti
 ## Which sinks exist
 
 Do not guess a `sink_ref` and do not read the operator's `secrets/` directory: `passbolt_status`
-returns `sinks` (ref, kind, requires_job, approval mode, `uri_schemes`), `sink_refs` (the ones your
-binding may use), `domain_policy` and `domain_hosts` (advisory unless the policy is `allowlist`).
+returns `sinks` (ref, kind, requires_job, approval mode, `uri_schemes`, `capability`), `sink_refs`
+(the ones your binding may use), `domain_policy` and `domain_hosts` (advisory unless the policy is
+`allowlist`).
+
+`capability` says what a sink can do: `ui` (types the credential into a form or an app screen),
+`query` (read-only SQL), `write` (any SQL), `exec` (runs commands on a remote host). It is
+informational — whether you may use the sink at all is decided by `sink_refs`.
+
+## Read and write SQL are two sinks
+
+`pg_ro` runs one read-only statement only. `pg_rw` is a separate entry that runs any single
+script (writes, DDL, `DO` blocks, psql meta-commands) and is not registered by default: if it is
+missing from `sink_refs`, an operator has decided against it. Never assume a write is possible;
+pick `pg_rw` only when it is listed and the task needs it.
 
 `passbolt_use_secret` returns the sink outcome, not just a boolean:
 `{"delivered_to_sink": true, "status": "logged_in", "url": "...", "account": "..."}`.

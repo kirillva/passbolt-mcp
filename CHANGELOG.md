@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.5
 
 A web login is confirmed by the whole login pair disappearing:
 

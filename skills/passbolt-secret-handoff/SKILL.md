@@ -18,7 +18,7 @@ Read [references/security.md](references/security.md) and [references/sinks.md](
 3. `passbolt_select(resource_id=...)` (or the same filters) → `selection_id` plus the record's
    decrypted `note`. If the answer is `ambiguous: true`, nothing is bound: choose one candidate and
    call `passbolt_select(resource_id=...)` again.
-4. For `pg_ro`/`ssh_ops`/`ssh_adhoc`: create a one-time job with
+4. For `pg_ro`/`pg_rw`/`ssh_ops`/`ssh_adhoc`: create a one-time job with
    `scripts/passbolt_job.py` and pass its reference as `job_ref`.
 5. `passbolt_use_secret(selection_id, sink_ref, job_ref?, page?)` → read `status`, `url` and
    `account`, not just `delivered_to_sink`. For browser sinks with several tabs per site, pass the

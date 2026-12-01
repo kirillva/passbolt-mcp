@@ -1,12 +1,15 @@
 """Opt-out, read-only update checker.
 
-Compares the installed package version with the latest GitHub release (or tag)
-of a repository. It never installs anything: it only reports the current and
-latest versions, the release notes link and the update command.
+Compares the installed package version with the highest version tag of a GitHub
+repository. It never installs anything: it only reports the current and latest
+versions, the tag link and the update command.
 
-* The checked repository is the public upstream by default. A downstream
-  operator points it at their own fork with ``PASSBOLT_UPDATE_REPOSITORY``;
-  the value is validated before it reaches any URL or result text.
+* The checked repository is this fork. An operator points it elsewhere with
+  ``PASSBOLT_UPDATE_REPOSITORY``; the value is validated before it reaches any
+  URL or result text.
+* The feed is the repository's tags (``/tags``), not its releases: publishing a
+  version here means pushing a tag, and ``/releases/latest`` would answer 404 for
+  a version that exists.
 * ``PASSBOLT_UPDATE_COMMAND`` names the operator's own update command. It is
   suggested instead of a package install, so callers are never told to install
   an artifact that lacks the operator's own changes.
@@ -34,9 +37,8 @@ import httpx
 
 from zai_passbolt import __version__
 
-REPOSITORY = "zai-one/passbolt-mcp"
+REPOSITORY = "kirillva/passbolt-mcp"
 DIST_NAME = "zai-passbolt-mcp"
-WHEEL_NAME = "zai_passbolt_mcp-{version}-py3-none-any.whl"
 DISABLE_ENV = "PASSBOLT_DISABLE_UPDATE_CHECK"
 REPOSITORY_ENV = "PASSBOLT_UPDATE_REPOSITORY"
 COMMAND_ENV = "PASSBOLT_UPDATE_COMMAND"
@@ -102,7 +104,8 @@ def _notes_pattern(repository: str) -> re.Pattern[str]:
 def _notes_url(value: object, tag: str | None, repository: str) -> str | None:
     if isinstance(value, str) and _notes_pattern(repository).fullmatch(value):
         return value
-    return f"https://github.com/{repository}/releases/tag/{tag}" if tag else None
+    # The feed is a tag, not a release, so the always-valid link is the tag's tree.
+    return f"https://github.com/{repository}/tree/{tag}" if tag else None
 
 
 def _is_checkout() -> bool:
@@ -116,10 +119,11 @@ def update_commands(latest: str | None, repository: str) -> dict[str, str]:
         "git_checkout": "git pull --ff-only && uv sync --frozen --extra standalone",
     }
     if version:
-        wheel = WHEEL_NAME.format(version=version)
-        commands["release_package"] = (
-            f'uv tool install --force "{DIST_NAME}[standalone] @ https://github.com/{repository}'
-            f'/releases/download/v{version}/{wheel}"'
+        # A tag, not a wheel asset: the fork publishes versions by pushing a tag, so the
+        # git spec installs it without any release or uploaded artifact.
+        commands["tag_install"] = (
+            f'uv tool install --force "{DIST_NAME}[standalone] @ '
+            f'git+https://github.com/{repository}@v{version}"'
         )
     if (command := operator_command()) is not None:
         commands["operator_script"] = command
@@ -130,7 +134,7 @@ def install_method(commands: dict[str, str]) -> str:
     """How this deployment is updated: an operator script wins over the package layouts."""
     if "operator_script" in commands:
         return "operator_script"
-    return "git_checkout" if _is_checkout() else "release_package"
+    return "git_checkout" if _is_checkout() else "tag_install"
 
 
 def _result(
@@ -241,16 +245,13 @@ def _decode(response: httpx.Response) -> Any:
 
 
 async def _fetch_latest(client: httpx.AsyncClient, repository: str) -> tuple[str, str | None]:
+    """Highest plain version tag of the repository.
+
+    Tags are the source of truth: this fork publishes releases by pushing a tag, so
+    ``/releases/latest`` would answer 404 for a version that exists. Non-version
+    tags are ignored, and the answer is the highest of what remains.
+    """
     headers = {"Accept": "application/vnd.github+json", "User-Agent": f"{DIST_NAME}/{__version__}"}
-    response = await client.get(f"{API_ROOT}/repos/{repository}/releases/latest", headers=headers)
-    if response.status_code == 200:
-        data = _decode(response)
-        tag = _plain_tag(data.get("tag_name") if isinstance(data, dict) else None)
-        if tag is None:
-            raise ValueError("release without a plain version tag")
-        return tag, _notes_url(data.get("html_url"), tag, repository)
-    if response.status_code != 404:
-        raise ValueError(f"GitHub API returned HTTP {response.status_code}")
     response = await client.get(f"{API_ROOT}/repos/{repository}/tags?per_page=100", headers=headers)
     if response.status_code != 200:
         raise ValueError(f"GitHub API returned HTTP {response.status_code}")
