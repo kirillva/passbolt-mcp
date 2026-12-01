@@ -66,7 +66,9 @@ def test_error_log_is_private_jsonl_and_drops_secrets(tmp_path: Path) -> None:
     assert entry["arguments"]["approved"] is True
     assert entry["arguments"]["name"] == {"chars": 6}
     assert "secret_source" not in entry["arguments"] and "fields" not in entry["arguments"]
-    assert stat.S_IMODE(log.stat().st_mode) == 0o600
+    if os.name != "nt":
+        # Windows reports 0666 for every file; custody there is the profile ACL.
+        assert stat.S_IMODE(log.stat().st_mode) == 0o600
 
 
 def test_site_hint_keeps_the_scheme_but_nothing_private() -> None:
@@ -112,6 +114,11 @@ def test_operator_can_disable_the_log_and_only_write_it_inside_their_home(
 
     monkeypatch.delenv("PASSBOLT_TOOL_LOG")
     outside_home = tmp_path / "elsewhere.jsonl"
+    if outside_home.is_relative_to(Path.home()):
+        # On Windows the system temp directory lives inside the user profile, so pick
+        # a location that is genuinely outside it. Nothing is ever written there: the
+        # override is rejected before the file is opened.
+        outside_home = Path(Path.home().anchor) / "passbolt-mcp-outside-home.jsonl"
     monkeypatch.setenv("PASSBOLT_TOOL_LOG_PATH", str(outside_home))
     _record(state)
     assert not outside_home.exists()

@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import io
 import json
+import os
+import stat
+import subprocess
 import sys
+import types
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +24,80 @@ TARGET = {"host": "db.example", "port": 5432, "path": "/", "database": "postgres
 PASSWORD = "s3cr:et\\pw"
 
 
+class _FakeProcess:
+    """Just enough of Popen for the executor: pipe handles plus kill/wait."""
+
+    def __init__(self, stdout: bytes, stderr: bytes, code: int) -> None:
+        self.stdout = io.BytesIO(stdout)
+        self.stderr = io.BytesIO(stderr)
+        self.returncode = code
+        self.killed = False
+
+    def kill(self) -> None:
+        self.killed = True
+
+    def wait(self, timeout: float | None = None) -> int:
+        return self.returncode
+
+
+class FakePsql:
+    """A psql stand-in that records argv/env/passfile and replays canned output.
+
+    It replaces the subprocess layer instead of executing a script: a POSIX
+    shebang script is not a runnable image on Windows (CreateProcess answers
+    WinError 193), and the executor logic under test is platform independent.
+    """
+
+    def __init__(
+        self,
+        *,
+        rows: list[dict[str, Any]],
+        code: int,
+        stderr: str,
+        huge: bool,
+    ) -> None:
+        self.rows, self.code, self.stderr, self.huge = rows, code, stderr, huge
+        self.calls: list[dict[str, Any]] = []
+        self.binary: Path | None = None
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = types.SimpleNamespace(
+            DEVNULL=subprocess.DEVNULL,
+            PIPE=subprocess.PIPE,
+            SubprocessError=subprocess.SubprocessError,
+            TimeoutExpired=subprocess.TimeoutExpired,
+            run=self.run,
+            Popen=self.popen,
+        )
+        monkeypatch.setattr(psql, "subprocess", fake)
+
+    def run(self, argv: list[str], **kwargs: Any) -> Any:
+        if "--version" in argv:
+            return types.SimpleNamespace(
+                stdout="psql (PostgreSQL) 18.6 (fake)", stderr="", returncode=0
+            )
+        # The column probe only matters when the query returned no rows.
+        return types.SimpleNamespace(stdout=b"", stderr=b"", returncode=1)
+
+    def popen(self, argv: list[str], *, env: dict[str, str] | None = None, **kwargs: Any) -> _FakeProcess:
+        environment = env or {}
+        entry: dict[str, Any] = {"argv": list(argv)}
+        for key in ("PGPASSFILE", "PGOPTIONS", "PGSSLMODE", "PGPASSWORD", "PGCONNECT_TIMEOUT", "PGAPPNAME"):
+            entry[key] = environment.get(key)
+        path = environment.get("PGPASSFILE")
+        if path:
+            entry["passfile_mode"] = stat.S_IMODE(os.stat(path).st_mode)
+            entry["passfile"] = Path(path).read_text(encoding="utf-8")
+            entry["passfile_path"] = path
+        self.calls.append(entry)
+        if self.code:
+            return _FakeProcess(b"", self.stderr.encode("utf-8"), self.code)
+        if self.huge:
+            return _FakeProcess(b'{"blob":"' + b"x" * (2 * 1024 * 1024) + b'"}\n', b"", 0)
+        payload = b"".join((json.dumps(row) + "\n").encode("utf-8") for row in self.rows)
+        return _FakeProcess(payload, b"", 0)
+
+
 def fake_psql(
     tmp_path: Path,
     *,
@@ -26,50 +105,27 @@ def fake_psql(
     code: int = 0,
     huge: bool = False,
     stderr: str = "",
-) -> tuple[Path, Path]:
-    """A psql stand-in that records its argv/env/passfile and prints canned rows."""
+    monkeypatch: pytest.MonkeyPatch,
+) -> FakePsql:
+    """Create an executable path for psql_path() and install the recording fake."""
     tmp_path.mkdir(parents=True, exist_ok=True)
-    record = tmp_path / "calls.jsonl"
     binary = tmp_path / "psql"
-    payload = rows or []
-    script = f'''#!{sys.executable}
-import json, os, stat, sys
-record = {str(record)!r}
-argv = sys.argv[1:]
-if "--version" in argv:
-    print("psql (PostgreSQL) 18.6 (fake)")
-    sys.exit(0)
-entry = {{"argv": argv}}
-for key in ("PGPASSFILE", "PGOPTIONS", "PGSSLMODE", "PGPASSWORD", "PGCONNECT_TIMEOUT", "PGAPPNAME"):
-    entry[key] = os.environ.get(key)
-path = os.environ.get("PGPASSFILE")
-if path:
-    entry["passfile_mode"] = stat.S_IMODE(os.stat(path).st_mode)
-    entry["passfile"] = open(path, encoding="utf-8").read()
-    entry["passfile_path"] = path
-with open(record, "a", encoding="utf-8") as handle:
-    handle.write(json.dumps(entry) + "\\n")
-if {code!r}:
-    sys.stderr.write({stderr!r})
-    sys.exit({code})
-if {huge!r}:
-    sys.stdout.write('{{"blob":"' + "x" * (2 * 1024 * 1024) + '"}}\\n')
-else:
-    for row in {payload!r}:
-        sys.stdout.write(json.dumps(row) + "\\n")
-'''
-    binary.write_text(script, encoding="utf-8")
+    binary.write_text("", encoding="utf-8")
     binary.chmod(0o700)
-    return binary, record
+    fake = FakePsql(rows=rows or [], code=code, stderr=stderr, huge=huge)
+    fake.install(monkeypatch)
+    fake.binary = binary
+    return fake
 
 
-def calls(record: Path) -> list[dict[str, Any]]:
-    entries = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
-    return [entry for entry in entries if "-c" in entry["argv"]]
-
-
-def test_query_keeps_the_password_off_argv_and_cleans_up(tmp_path: Path) -> None:
-    binary, record = fake_psql(tmp_path, rows=[{"id": 1, "name": "one"}, {"id": 2, "name": None}])
+def test_query_keeps_the_password_off_argv_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = fake_psql(
+        tmp_path,
+        rows=[{"id": 1, "name": "one"}, {"id": 2, "name": None}],
+        monkeypatch=monkeypatch,
+    )
 
     result = psql.query(
         TARGET,
@@ -79,7 +135,7 @@ def test_query_keeps_the_password_off_argv_and_cleans_up(tmp_path: Path) -> None
         max_rows=10,
         statement_timeout_ms=5000,
         sslmode="require",
-        psql=str(binary),
+        psql=str(fake.binary),
     )
 
     assert result["columns"] == ["id", "name"]
@@ -87,7 +143,7 @@ def test_query_keeps_the_password_off_argv_and_cleans_up(tmp_path: Path) -> None
     assert result["row_count"] == 2 and result["truncated"] is False
     assert result["format"] == "json-rows" and "18.6" in result["psql_version"]
 
-    [entry] = calls(record)
+    [entry] = fake.calls
     argv = entry["argv"]
     assert PASSWORD not in " ".join(argv)
     for flag in ("-X", "-w", "-q", "-v", "ON_ERROR_STOP=1", "-A", "-t"):
@@ -106,14 +162,16 @@ def test_query_keeps_the_password_off_argv_and_cleans_up(tmp_path: Path) -> None
     assert entry["PGSSLMODE"] == "require"
     assert entry["PGAPPNAME"] == "passbolt-mcp-pg_ro"
 
-    # One line, 0600, this connection only, and gone after the call.
-    assert entry["passfile_mode"] == 0o600
+    # One line, this connection only, and gone after the call.
+    if psql._posix_mode_gate():
+        # Windows reports 0666 for every file; custody there is the profile ACL.
+        assert entry["passfile_mode"] == 0o600
     assert entry["passfile"].strip() == "db.example:5432:postgres:postgres:s3cr\\:et\\\\pw"
     assert not Path(entry["passfile_path"]).exists()
     assert not Path(entry["passfile_path"]).parent.exists()
 
 
-def run_query(binary: Path, sql: str = "select 1", *, max_rows: int = 10) -> dict[str, Any]:
+def run_query(binary: Path | None, sql: str = "select 1", *, max_rows: int = 10) -> dict[str, Any]:
     return psql.query(
         TARGET,
         "postgres",
@@ -125,35 +183,33 @@ def run_query(binary: Path, sql: str = "select 1", *, max_rows: int = 10) -> dic
     )
 
 
-def test_query_maps_psql_exit_codes(tmp_path: Path) -> None:
-    unreachable, _ = fake_psql(tmp_path / "connect", code=2)
-    with pytest.raises(TargetError):
-        run_query(unreachable)
+def test_query_maps_psql_exit_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for code, expected in ((2, TargetError), (3, RemoteFailure), (1, SinkError)):
+        fake = fake_psql(tmp_path / f"code-{code}", code=code, monkeypatch=monkeypatch)
+        with pytest.raises(expected):
+            run_query(fake.binary)
 
-    failing, _ = fake_psql(tmp_path / "query", code=3)
-    with pytest.raises(RemoteFailure):
-        run_query(failing)
-
-    broken, _ = fake_psql(tmp_path / "broken", code=1)
-    with pytest.raises(SinkError):
-        run_query(broken)
-
-    wrapper, _ = fake_psql(
+    wrapper = fake_psql(
         tmp_path / "wrapper",
         code=1,
         stderr="Error: You must install at least one postgresql-client-<version> package\n",
+        monkeypatch=monkeypatch,
     )
     with pytest.raises(RemoteFailure, match="versioned client"):
-        run_query(wrapper)
+        run_query(wrapper.binary)
 
 
-def test_query_bounds_rows_and_bytes(tmp_path: Path) -> None:
-    binary, _ = fake_psql(tmp_path / "rows", rows=[{"n": 1}, {"n": 2}, {"n": 3}])
-    result = run_query(binary, "select n", max_rows=2)
+def test_query_bounds_rows_and_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = fake_psql(
+        tmp_path / "rows", rows=[{"n": 1}, {"n": 2}, {"n": 3}], monkeypatch=monkeypatch
+    )
+    result = run_query(fake.binary, "select n", max_rows=2)
     assert result["row_count"] == 2 and result["truncated"] is True
 
-    huge_binary, _ = fake_psql(tmp_path / "huge", huge=True)
-    huge = run_query(huge_binary, "select n", max_rows=2)
+    huge_fake = fake_psql(tmp_path / "huge", huge=True, monkeypatch=monkeypatch)
+    huge = run_query(huge_fake.binary, "select n", max_rows=2)
     assert huge["truncated"] is True and huge["row_count"] <= 2
 
 
@@ -243,6 +299,15 @@ def test_psql_path_unwraps_the_distribution_wrapper(
     wrapper = tmp_path / "pg_wrapper"
     wrapper.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     wrapper.chmod(0o755)
+    probe = tmp_path / ".symlink-probe"
+    try:
+        probe.symlink_to(wrapper)
+    except (OSError, NotImplementedError) as exc:
+        # Windows grants SeCreateSymbolicLinkPrivilege only to administrators or in
+        # Developer Mode; the wrapper branch stays covered by the POSIX runs.
+        pytest.skip(f"symlinks are unavailable here: {exc}")
+    finally:
+        probe.unlink(missing_ok=True)
     link = tmp_path / "psql"
     link.symlink_to(wrapper)
 
