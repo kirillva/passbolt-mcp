@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+PostgreSQL and ssh jobs load on Windows again:
+
+- adapter: `load_job()` gated a job file with a raw `st_mode & 0o077`, and Windows reports `0666`
+  for every file, so `pg_ro`, `ssh_ops` and `ssh_adhoc` answered `provider_disabled` for any valid
+  job while the audit recorded `invalid_job`. The check now uses the `_private_mode()` seam that
+  `_document()` and `_job_path()` already apply: POSIX bits on Linux, ACL custody on Windows.
+- tests: the job tests that depend on `chmod` and symlinks stay strict on POSIX and are skipped
+  only where the platform cannot express them; the mode-gate test pins the seam instead of relying
+  on POSIX defaults, and the sink-installer test keeps its mode assertions on POSIX.
+
 ## 0.11.3
 
 PostgreSQL sinks connect on Windows again:

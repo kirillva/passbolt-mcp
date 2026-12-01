@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from zai_passbolt import adapter as adapter_module
 from zai_passbolt.adapter import PassboltSinkDispatcher, _sink_target, parse_connection_note
 from zai_passbolt.errors import safe_provider_error
 from zai_passbolt.transport import ProviderConfigurationError, ProviderError
@@ -36,6 +37,24 @@ from passbolt_sinkkit.guards.sql import validate_pg_job, validate_readonly_sql  
 
 PG_SCHEMES = frozenset({"postgresql", "postgres"})
 WEB_SCHEMES = frozenset({"https"})
+
+
+def require_symlinks(directory: Path) -> None:
+    """Skip a test where the platform cannot create symlinks.
+
+    Windows grants SeCreateSymbolicLinkPrivilege only to administrators or in
+    Developer Mode; the symlink guards stay covered by the POSIX runs.
+    """
+    target = directory / ".symlink-probe-target"
+    link = directory / ".symlink-probe-link"
+    try:
+        target.write_text("probe", encoding="utf-8")
+        link.symlink_to(target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks are unavailable here: {exc}")
+    finally:
+        link.unlink(missing_ok=True)
+        target.unlink(missing_ok=True)
 
 
 def pg_target(uri: str, **kwargs: Any) -> dict[str, Any]:
@@ -302,37 +321,69 @@ def test_job_is_loaded_and_archived(tmp_path: Path) -> None:
     assert list((jobs / "archive").iterdir())
 
 
-def test_job_for_another_sink_or_symlink_is_rejected(tmp_path: Path) -> None:
+def test_job_for_another_sink_is_rejected(tmp_path: Path) -> None:
     registry, jobs = _job_sink(tmp_path)
     foreign = jobs / "foreign.json"
     foreign.write_text(json.dumps({"version": 1, "sink": "ssh_ops", "sql": "select 1"}), encoding="utf-8")
     foreign.chmod(0o600)
-    dispatcher = PassboltSinkDispatcher(registry)
     with pytest.raises(PermissionError):
-        dispatcher.load_job("pg_ro", "foreign")
+        PassboltSinkDispatcher(registry).load_job("pg_ro", "foreign")
+
+
+def test_job_symlink_is_rejected(tmp_path: Path) -> None:
+    registry, jobs = _job_sink(tmp_path)
     target = tmp_path / "real.json"
     target.write_text(json.dumps({"version": 1, "sink": "pg_ro", "sql": "select 1"}), encoding="utf-8")
+    require_symlinks(tmp_path)
     link = jobs / "linked.json"
     link.symlink_to(target)
     with pytest.raises(PermissionError):
-        dispatcher.load_job("pg_ro", "linked")
+        PassboltSinkDispatcher(registry).load_job("pg_ro", "linked")
 
 
-def test_job_size_and_permissions_are_bounded(tmp_path: Path) -> None:
+def test_job_size_is_bounded(tmp_path: Path) -> None:
     registry, jobs = _job_sink(tmp_path, max_bytes=16)
     big = jobs / "big.json"
-    big.write_text(json.dumps({"sql": "select 1"}), encoding="utf-8")
-    big.chmod(0o600)
-    dispatcher = PassboltSinkDispatcher(registry)
+    big.write_text(json.dumps({"sql": "select 1"}), encoding="utf-8")  # 20 bytes > max_bytes
+    big.chmod(0o600)  # isolate the size rule from the POSIX mode rule
     with pytest.raises(PermissionError):
-        dispatcher.load_job("pg_ro", "big")
+        PassboltSinkDispatcher(registry).load_job("pg_ro", "big")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes do not exist on Windows")
+def test_job_posix_permissions_are_bounded(tmp_path: Path) -> None:
+    registry, jobs = _job_sink(tmp_path)
     readable = jobs / "readable.json"
     readable.write_text(json.dumps({"sql": "select 1"}), encoding="utf-8")
     readable.chmod(0o644)
     with pytest.raises(PermissionError):
-        dispatcher.load_job("pg_ro", "readable")
+        PassboltSinkDispatcher(registry).load_job("pg_ro", "readable")
 
 
+def test_job_mode_gate_is_skipped_off_posix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A group/other-readable job file is rejected on POSIX, allowed where ACLs are custody.
+
+    ``_private_mode`` is the seam: it returns True on Windows, so the load must not
+    depend on the 0o077 bits there.
+    """
+    registry, jobs = _job_sink(tmp_path)
+    path = jobs / "abc123.json"
+    path.write_text(json.dumps({"version": 1, "sink": "pg_ro", "sql": "select 1"}), encoding="utf-8")
+    path.chmod(0o644)
+    dispatcher = PassboltSinkDispatcher(registry)
+
+    if os.name != "nt":
+        with pytest.raises(PermissionError, match="permissions are unsafe"):
+            dispatcher.load_job("pg_ro", "abc123")
+
+    monkeypatch.setattr(adapter_module, "_private_mode", lambda mode: True)
+    payload, digest = dispatcher.load_job("pg_ro", "abc123")
+    assert payload["sql"] == "select 1" and len(digest) == 64
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes do not exist on Windows")
 def test_job_requires_configured_private_directory(tmp_path: Path) -> None:
     registry, jobs = _job_sink(tmp_path)
     jobs.chmod(0o755)
@@ -528,6 +579,7 @@ def test_ssh_upload_root_containment(tmp_path: Path) -> None:
     outside.write_bytes(b"payload")
     with pytest.raises(Denied):
         ssh_guard.local_path(str(outside), root)
+    require_symlinks(root)
     link = root / "link"
     link.symlink_to(outside)
     with pytest.raises(Denied):
@@ -720,9 +772,12 @@ def test_install_sinks_pins_entrypoint_and_bundle(tmp_path: Path) -> None:
         assert sink["command"][0] == sys.executable
         assert sink["command"][1] == str(dest / script)
         assert sink["executable_index"] == 1
-    assert stat.S_IMODE((dest / "login_fill.py").stat().st_mode) == 0o700
+    if os.name != "nt":
+        # POSIX only: Windows has no mode bits, custody there is the profile ACL.
+        assert stat.S_IMODE((dest / "login_fill.py").stat().st_mode) == 0o700
     assert (dest / "login_fill.py").read_text(encoding="utf-8").startswith(f"#!{sys.executable}")
-    assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(config.stat().st_mode) == 0o600
     assert (state / "jobs").is_dir() and os.access(state / "upload", os.W_OK)
 
 
@@ -840,6 +895,7 @@ def test_posix_mode_gates_do_not_apply_on_windows(
     path = tmp_path / f"{guard}-profiles.json"
     path.write_text('{"profiles": {}}', encoding="utf-8")
     path.chmod(0o644)
+    monkeypatch.setattr(module, "_posix_mode_gate", lambda: True)
     with pytest.raises(Denied):
         module.load_profiles(str(path))
     monkeypatch.setattr(module, "_posix_mode_gate", lambda: False)

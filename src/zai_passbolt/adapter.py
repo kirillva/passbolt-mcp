@@ -1199,7 +1199,7 @@ class PassboltSinkDispatcher:
                 or not stat.S_ISREG(info.st_mode)
                 or not _trusted_owner(info.st_uid)
                 or not _not_group_writable(info.st_mode)
-                or info.st_mode & 0o077
+                or not _private_mode(info.st_mode)
                 or not 0 < info.st_size <= max_bytes
             ):
                 raise PermissionError("Passbolt job file permissions are unsafe")
