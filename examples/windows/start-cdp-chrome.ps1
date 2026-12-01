@@ -7,7 +7,14 @@ if (-not (Test-Path $Chrome)) {
     $Chrome = Join-Path ${env:ProgramFiles(x86)} "Google\Chrome\Application\chrome.exe"
 }
 if (-not (Test-Path $Chrome)) {
-    throw "Chrome not found; install Google Chrome or edit this script."
+    # Windows without Chrome: Edge is Chromium and speaks the same CDP.
+    $Chrome = Join-Path ${env:ProgramFiles(x86)} "Microsoft\Edge\Application\msedge.exe"
+}
+if (-not (Test-Path $Chrome)) {
+    $Chrome = Join-Path $env:ProgramFiles "Microsoft\Edge\Application\msedge.exe"
+}
+if (-not (Test-Path $Chrome)) {
+    throw "Neither Chrome nor Edge found; install one or edit this script."
 }
 
 $Profile = Join-Path $env:TEMP "opencode\pw-cdp-profile"
