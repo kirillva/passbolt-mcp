@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import sys
+import urllib.error
 from pathlib import Path
 from typing import Any
 
@@ -772,6 +773,83 @@ def test_web_guard_selects_a_tab_by_marker() -> None:
         web_guard.pick_page([first, second], target)
 
 
+def test_web_executor_parses_cdp_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sink attaches to any local browser, so --cdp names candidates, not one URL."""
+    monkeypatch.delenv(web_exec.CDP_PORTS_ENV, raising=False)
+    scanned = web_exec.parse_endpoints(None)
+    assert scanned[0] == "http://127.0.0.1:9222"
+    assert scanned[-1] == "http://127.0.0.1:9232" and len(scanned) == 11
+    assert web_exec.parse_endpoints("  ") == scanned
+    assert web_exec.parse_endpoints("AUTO") == scanned
+    assert web_exec.parse_endpoints("9322") == ["http://127.0.0.1:9322"]
+    assert web_exec.parse_endpoints("localhost:9333, http://127.0.0.1:9222/") == [
+        "http://localhost:9333",
+        "http://127.0.0.1:9222",
+    ]
+    monkeypatch.setenv(web_exec.CDP_PORTS_ENV, "9400 9401")
+    assert web_exec.parse_endpoints(None) == [
+        "http://127.0.0.1:9400",
+        "http://127.0.0.1:9401",
+    ]
+    with pytest.raises(InputError):
+        web_exec.parse_endpoints(",")
+    with pytest.raises(InputError):
+        web_exec.parse_endpoints(",".join(str(9000 + index) for index in range(40)))
+
+
+def test_web_executor_attaches_to_whichever_browser_holds_the_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = {"host": "a.example", "port": 443, "path": "/login"}
+    catalog = {
+        "http://127.0.0.1:9222": [
+            {"type": "page", "url": "https://other.example/", "webSocketDebuggerUrl": "ws://other"}
+        ],
+        "http://127.0.0.1:9322": [
+            {
+                "type": "page",
+                "url": "https://a.example/login",
+                "webSocketDebuggerUrl": "ws://wanted",
+            }
+        ],
+    }
+
+    def fake_list(endpoint: str) -> list[Any]:
+        if endpoint not in catalog:
+            raise urllib.error.URLError("connection refused")
+        return catalog[endpoint]
+
+    monkeypatch.setattr(web_exec, "_target_list", fake_list)
+    endpoint, page = web_exec.attach(
+        target, ["http://127.0.0.1:9222", "http://127.0.0.1:9322"]
+    )
+    assert endpoint == "http://127.0.0.1:9322"
+    assert page["webSocketDebuggerUrl"] == "ws://wanted"
+
+
+def test_web_executor_names_the_browsers_it_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    target = {"host": "a.example", "port": 443, "path": "/login"}
+
+    def only_the_first_answers(endpoint: str) -> list[Any]:
+        if endpoint.endswith("9222"):
+            return [{"type": "page", "url": "https://other.example/"}]
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(web_exec, "_target_list", only_the_first_answers)
+    with pytest.raises(web_exec.TargetError) as missing:
+        web_exec.attach(target, ["http://127.0.0.1:9222", "http://127.0.0.1:9322"])
+    message = str(missing.value)
+    assert "9222" in message and "9322" not in message
+
+    def nothing_answers(endpoint: str) -> list[Any]:
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(web_exec, "_target_list", nothing_answers)
+    with pytest.raises(SinkError) as unavailable:
+        web_exec.attach(target, ["http://127.0.0.1:9322"])
+    assert "9322" in str(unavailable.value)
+
+
 def _install(tmp_path: Path, only: str = "login_fill,pg_ro") -> tuple[Path, Path, Path]:
     dest = tmp_path / "sinks"
     config = tmp_path / "sinks.json"
@@ -801,6 +879,45 @@ def _install(tmp_path: Path, only: str = "login_fill,pg_ro") -> tuple[Path, Path
     )
     assert result.returncode == 0, result.stderr
     return dest, config, state
+
+
+def test_install_sinks_pins_the_cdp_endpoint(tmp_path: Path) -> None:
+    dest = tmp_path / "sinks"
+    config = tmp_path / "sinks.json"
+    state = tmp_path / "state"
+    config.write_text(json.dumps({"sinks": {}, "policies": {"default": {}}}), encoding="utf-8")
+    config.chmod(0o600)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "install_sinks.py"),
+            "--dest",
+            str(dest),
+            "--config",
+            str(config),
+            "--state",
+            str(state),
+            "--only",
+            "login_fill",
+            "--python",
+            f"login_fill={sys.executable}",
+            "--cdp",
+            "9322",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    document = json.loads(config.read_text(encoding="utf-8"))
+    command = document["sinks"]["login_fill"]["command"]
+    assert command[-2:] == ["--cdp", "9322"]
+    # Without the flag the sink keeps its own default: attach to whatever local
+    # browser holds the tab, so a pinned port never becomes a hidden requirement.
+    (tmp_path / "plain").mkdir()
+    dest, config, _ = _install(tmp_path / "plain", only="login_fill")
+    unpinned = json.loads(config.read_text(encoding="utf-8"))["sinks"]["login_fill"]["command"]
+    assert "--cdp" not in unpinned
 
 
 def test_install_sinks_pins_entrypoint_and_bundle(tmp_path: Path) -> None:

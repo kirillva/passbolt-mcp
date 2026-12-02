@@ -32,6 +32,7 @@ def _defaults(
     psql: str | None,
     android_adb: str | None,
     interpreters: dict[str, Path],
+    cdp: str | None = None,
 ) -> dict[str, tuple[str, dict[str, Any]]]:
     """Sink definitions.
 
@@ -70,6 +71,12 @@ def _defaults(
         str(results),
     ]
 
+    web_args: list[str] = ["--web-profiles", str(dest / "web-profiles.json")]
+    if cdp:
+        # Pinning the browser at install time keeps the sink deterministic when
+        # several local CDP browsers could hold the same site.
+        web_args += ["--cdp", cdp]
+
     return {
         "login_fill": (
             "login_fill.py",
@@ -78,7 +85,7 @@ def _defaults(
                 "capability": "ui",
                 "timeout_seconds": 90,
                 "default_port": 443,
-                **command("login_fill", "login_fill.py", "--web-profiles", str(dest / "web-profiles.json")),
+                **command("login_fill", "login_fill.py", *web_args),
             },
         ),
         "pg_ro": (
@@ -288,6 +295,15 @@ def main() -> int:
     parser.add_argument("--pg-sslrootcert", default=None)
     parser.add_argument("--psql", default=None, help="absolute path to psql (default: PATH lookup)")
     parser.add_argument("--android-adb", default=None, help="absolute path to adb for the android sink")
+    parser.add_argument(
+        "--cdp",
+        default=None,
+        help=(
+            "CDP endpoint(s) for login_fill: URL, host:port, port or a comma separated list. "
+            "Omit to leave the default 'auto', which attaches to the local browser that holds "
+            "the tab."
+        ),
+    )
     args = parser.parse_args()
 
     dest = Path(args.dest).resolve()
@@ -306,6 +322,7 @@ def main() -> int:
         args.psql,
         args.android_adb,
         interpreters,
+        args.cdp,
     )
     if only - set(definitions):
         raise SystemExit(f"unknown sink in --only: {', '.join(sorted(only - set(definitions)))}")

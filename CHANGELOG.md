@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+The web sink attaches to whichever browser holds the tab:
+
+- `login_fill` assumed one hardcoded CDP endpoint (`http://127.0.0.1:9222`), so a
+  browser started by anything else — another MCP server, a desktop Chrome, an
+  operator's own script — was invisible to it. `--cdp` now takes a port,
+  `host:port`, URL, or a comma-separated list, and its default (`auto`) probes
+  ports 9222–9232 on localhost and attaches to the first browser that actually
+  holds a tab for the record's host. `PASSBOLT_CDP_URL` sets the same value from
+  the environment; `PASSBOLT_CDP_PORTS` chooses the ports scanned in `auto` mode.
+- A failure names what was checked: `CDP endpoint unavailable` only when no
+  browser answered any candidate, and `no_target` otherwise, listing each
+  browser that answered and why its tabs did not match. The result file now
+  carries `cdp_endpoint`, so the browser that received the input is auditable.
+- `scripts/install_sinks.py --cdp <endpoint>` pins the browser in the registry
+  command, for setups where the CDP port is outside the scanned block.
+
 ## 0.11.5
 
 A web login is confirmed by the whole login pair disappearing:

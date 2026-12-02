@@ -35,7 +35,16 @@ def _parser(protocol: str) -> argparse.ArgumentParser:
     parser.add_argument("--result-dir")
     if protocol == "web":
         parser.add_argument("--web-profiles")
-        parser.add_argument("--cdp", default="http://127.0.0.1:9222")
+        parser.add_argument(
+            "--cdp",
+            default=os.environ.get(web_executor.CDP_URL_ENV),
+            help=(
+                "CDP endpoint(s) of the browser to type into: a URL, host:port or port, "
+                "or a comma separated list. Default 'auto' scans PASSBOLT_CDP_PORTS "
+                f"(or {web_executor.CDP_SCAN_PORTS.start}-{web_executor.CDP_SCAN_PORTS.stop - 1}) "
+                "and attaches to the browser that holds the tab."
+            ),
+        )
     elif protocol == "android":
         parser.add_argument("--profiles")
         parser.add_argument("--device")

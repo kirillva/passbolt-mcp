@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import json
+import os
 import re
 import time
 import urllib.error
@@ -28,6 +29,15 @@ from passbolt_sinkkit.errors import (
 from passbolt_sinkkit.guards.web import pick_page
 
 DEFAULT_CDP = "http://127.0.0.1:9222"
+# A CDP browser may be started by anyone: this repo's launcher script, a desktop
+# Chrome, or another agent's automation. Without an explicit endpoint the sink
+# scans these ports and attaches to the browser that actually holds the tab,
+# instead of insisting on the one this project happens to start.
+CDP_SCAN_PORTS = range(9222, 9233)
+CDP_URL_ENV = "PASSBOLT_CDP_URL"
+CDP_PORTS_ENV = "PASSBOLT_CDP_PORTS"
+MAX_CDP_CANDIDATES = 32
+CDP_PROBE_SECONDS = 2.0
 POLL_SECONDS = 0.4
 # How long to wait for a site that neither redirects nor answers before admitting
 # that the outcome is unknown, instead of reporting a login nobody confirmed.
@@ -432,12 +442,93 @@ def _run_heuristic(cdp: Cdp, values: dict[str, str | None], plan: dict | None = 
     )
 
 
+def _endpoint_url(item: str) -> str:
+    """Accept a port, a host:port pair or a full URL; normalise to a base URL."""
+    item = item.strip()
+    if not item:
+        return ""
+    if item.isdigit():
+        return f"http://127.0.0.1:{item}"
+    if "://" not in item:
+        return f"http://{item}"
+    return item.rstrip("/")
+
+
+def parse_endpoints(spec: str | None) -> list[str]:
+    """Ordered CDP candidates for a ``--cdp`` value.
+
+    ``None``, an empty string or ``auto`` scans ``PASSBOLT_CDP_PORTS`` (a comma
+    separated list) or the default 9222-9232 block on localhost. Anything else is
+    a comma/space separated list of ports, ``host:port`` pairs or URLs, kept in
+    the operator's order so the first browser that wins is predictable.
+    """
+    if spec is None or not spec.strip() or spec.strip().lower() == "auto":
+        configured = (os.environ.get(CDP_PORTS_ENV) or "").strip()
+        items = (
+            [part for part in re.split(r"[,\s]+", configured) if part]
+            if configured
+            else [str(port) for port in CDP_SCAN_PORTS]
+        )
+    else:
+        items = [part for part in re.split(r"[,\s]+", spec.strip()) if part]
+    endpoints: list[str] = []
+    for item in items:
+        url = _endpoint_url(item)
+        if url and url not in endpoints:
+            endpoints.append(url)
+    if not endpoints:
+        raise InputError("no CDP endpoint to try")
+    if len(endpoints) > MAX_CDP_CANDIDATES:
+        raise InputError("too many CDP endpoints")
+    return endpoints
+
+
+def _target_list(endpoint: str) -> list[Any]:
+    with urllib.request.urlopen(f"{endpoint}/json/list", timeout=CDP_PROBE_SECONDS) as response:
+        targets = json.load(response)
+    if not isinstance(targets, list):
+        raise SinkError("CDP target list is invalid")
+    return targets
+
+
+def attach(
+    target: dict[str, Any], endpoints: list[str], page: str | None = None
+) -> tuple[str, dict[str, Any]]:
+    """Attach to the first reachable browser that holds a tab for this target.
+
+    Browsers that do not answer are skipped silently; browsers that answer but
+    hold no matching tab are named in the failure so the operator can see which
+    browser was checked and open the tab in one of them.
+    """
+    answered: list[str] = []
+    notes: list[str] = []
+    for endpoint in endpoints:
+        try:
+            targets = _target_list(endpoint)
+        except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+            continue
+        answered.append(endpoint)
+        try:
+            selected = pick_page(targets, target, page)
+        except TargetError as exc:
+            notes.append(f"{endpoint}: {exc}")
+            continue
+        if selected is not None:
+            return endpoint, selected
+        notes.append(f"{endpoint}: no tab on {target['host']}:{target['port']}")
+    if not answered:
+        raise SinkError(f"no CDP browser answered on {', '.join(endpoints)}")
+    raise TargetError(
+        f"no browser tab matches {target['host']}:{target['port']} ({'; '.join(notes)})"
+    )
+
+
 def run(
     target: dict[str, Any],
     plan: dict[str, Any],
     values: dict[str, str | None],
     *,
-    cdp_url: str = DEFAULT_CDP,
+    cdp_url: str | None = None,
     lock_path: Path | None = None,
     page: str | None = None,
 ) -> dict[str, Any]:
@@ -450,21 +541,18 @@ def run(
             runtime.restrict_file(lock_path)
         _lock(lock)
     try:
-        with urllib.request.urlopen(f"{cdp_url}/json/list", timeout=5) as response:
-            targets = json.load(response)
-        if not isinstance(targets, list):
-            raise SinkError("CDP target list is invalid")
-        selected = pick_page(targets, target, page)
-        if selected is None:
-            raise TargetError(f"no browser tab matches {target['host']}:{target['port']}")
+        endpoint, selected = attach(target, parse_endpoints(cdp_url), page)
         with ws_client.connect(selected["webSocketDebuggerUrl"], max_size=8 * 1024 * 1024) as socket:
             cdp = Cdp(socket)
             cdp.call("Runtime.enable")
             if plan.get("mode") == "profile":
-                return _run_steps(cdp, plan, values)
-            return _run_heuristic(cdp, values, plan)
-    except urllib.error.URLError as exc:
-        raise SinkError("CDP endpoint is unavailable") from exc
+                result = _run_steps(cdp, plan, values)
+            else:
+                result = _run_heuristic(cdp, values, plan)
+            # Which browser was used is the first question after a surprising
+            # result now that the sink no longer assumes a single endpoint.
+            result["cdp_endpoint"] = endpoint
+            return result
     finally:
         if lock is not None:
             _unlock(lock)
