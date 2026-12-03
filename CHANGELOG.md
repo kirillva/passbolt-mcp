@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.8
+
+2026-07-28 MCP clients (for example recent opencode releases) open the
+session with a `server/discover` request instead of `initialize` and drop
+the connection on an error response. The pinned mcp 1.30.x SDK did not know
+the method: the request failed union validation and every follow-up request
+was rejected as "before initialization", so the client killed the server.
+
+- `zai_passbolt.discover_compat` teaches the SDK the method: the
+  `ClientRequest` union accepts `server/discover`, a successful discover
+  completes initialization, and the server answers with `supportedVersions`,
+  the registered capabilities, `resultType`, and the
+  `io.modelcontextprotocol/serverInfo` metadata the new clients expect.
+- `create_server` registers the layer, so both stdio and HTTP transports
+  serve the modern handshake; classic `initialize` clients are unchanged.
+
 ## 0.11.7
 
 The PostgreSQL read sink trusts the database's read-only mode:
