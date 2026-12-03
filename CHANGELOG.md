@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.7
 
 The PostgreSQL read sink trusts the database's read-only mode:
 
