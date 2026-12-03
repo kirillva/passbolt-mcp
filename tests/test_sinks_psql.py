@@ -21,8 +21,8 @@ from passbolt_sinkkit.errors import JobError, RemoteFailure, SinkError, TargetEr
 from passbolt_sinkkit.executors import psql  # noqa: E402
 from passbolt_sinkkit.guards.sql import (  # noqa: E402
     is_row_statement,
+    statement_text,
     validate_pg_job,
-    validate_readonly_sql,
     wrap_readonly_query,
 )
 
@@ -209,6 +209,16 @@ def test_query_maps_psql_exit_codes(
     with pytest.raises(RemoteFailure, match="versioned client"):
         run_query(wrapper.binary)
 
+    # psql 18 reports a server-side SQL error (read-only refusal, timeout) as exit 1.
+    refused = fake_psql(
+        tmp_path / "refused",
+        code=1,
+        stderr="ERROR:  cannot execute UPDATE in a read-only transaction\n",
+        monkeypatch=monkeypatch,
+    )
+    with pytest.raises(RemoteFailure, match="query failed"):
+        run_query(refused.binary, "update t set n = 1")
+
 
 def test_query_bounds_rows_and_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = fake_psql(
@@ -235,6 +245,19 @@ def test_query_skips_the_read_only_filters_in_write_mode(
     assert "default_transaction_read_only" not in entry["PGOPTIONS"]
     assert "statement_timeout=1000" in entry["PGOPTIONS"]
     assert result["read_only"] is False
+
+
+def test_query_passes_non_row_sql_in_read_only_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read-only session is the gate; the executor does not rewrite the text."""
+    fake = fake_psql(tmp_path, monkeypatch=monkeypatch)
+
+    run_query(fake.binary, "update t set n = 1", read_only=True)
+
+    [entry] = fake.calls
+    assert entry["argv"][entry["argv"].index("-c") + 1] == "update t set n = 1"
+    assert "default_transaction_read_only=on" in entry["PGOPTIONS"]
 
 
 def test_query_wraps_a_select_even_in_write_mode(
@@ -356,23 +379,24 @@ def test_psql_path_unwraps_the_distribution_wrapper(
         psql.psql_path(str(link))
 
 
-def test_guard_refuses_psql_meta_commands_and_wraps_for_bounded_json() -> None:
-    for sql in ("select 1 \\! id", "select 1; select 2", "copy (select 1) to program 'true'"):
-        with pytest.raises(JobError):
-            validate_readonly_sql(sql)
-
+def test_wrapper_bounds_a_row_statement_as_json() -> None:
     assert wrap_readonly_query("select 1;", 5) == (
         'SELECT row_to_json("_pb")::text FROM (select 1) AS "_pb" LIMIT 6'
     )
-    # The wrapper has to stay valid for every shape the guard allows.
+    # The wrapper has to stay valid for every shape row detection accepts.
     for body in ("select 1", "with x as (select 1) select * from x", "values (1)", "table pg_class"):
         wrapped = wrap_readonly_query(body, 10)
         assert wrapped.startswith('SELECT row_to_json("_pb")::text FROM (')
         assert wrapped.endswith("LIMIT 11")
 
 
-def test_pg_job_filters_follow_the_sink_mode() -> None:
-    """The read entry inspects the SQL; the write entry takes it as written."""
+def test_statement_text_drops_trailing_semicolons() -> None:
+    assert statement_text("  select 1;  ") == "select 1"
+    assert statement_text("select 1;;") == "select 1"
+
+
+def test_pg_job_envelope_does_not_inspect_sql() -> None:
+    """Both sinks accept SQL as written except the two shell escapes."""
     job = {
         "version": 1,
         "sink": "pg_ro",
@@ -384,37 +408,42 @@ def test_pg_job_filters_follow_the_sink_mode() -> None:
         "update core.t set n = 1",
         "delete from t; delete from u",
         "set role postgres",
-        "\\! whoami",
         "create function f() returns void as $$ begin perform 1; end $$ language plpgsql",
     )
     for sql in wide_open:
+        assert validate_pg_job({**job, "sql": sql})["sql"] == sql
         assert (
-            validate_pg_job(
-                {**job, "sql": sql, "sink": "pg_rw"}, read_only=False, sink_name="pg_rw"
-            )["sql"]
+            validate_pg_job({**job, "sql": sql, "sink": "pg_rw"}, sink_name="pg_rw")["sql"]
             == sql
         )
 
-    for sql in wide_open:
-        with pytest.raises(JobError):
+    for sql in ("\\! whoami", "  \\! whoami", "\\o /tmp/out"):
+        with pytest.raises(JobError, match="meta-commands"):
+            validate_pg_job({**job, "sql": sql})
+
+    for sql in ("copy (select 1) to program 'id'", "copy t from program 'id'"):
+        with pytest.raises(JobError, match="COPY ... PROGRAM"):
             validate_pg_job({**job, "sql": sql})
 
     # A job names the sink it was written for, so the two entries cannot be swapped.
     with pytest.raises(JobError, match="another sink"):
         validate_pg_job({**job, "sink": "pg_rw"})
     with pytest.raises(JobError, match="another sink"):
-        validate_pg_job({**job, "sql": "select 1"}, read_only=False, sink_name="pg_rw")
+        validate_pg_job({**job, "sql": "select 1"}, sink_name="pg_rw")
 
     # The envelope is validated in both modes.
     with pytest.raises(JobError):
         validate_pg_job({**job, "sql": "  "})
     with pytest.raises(JobError):
-        validate_pg_job({**job, "sql": "  ", "sink": "pg_rw"}, read_only=False)
+        validate_pg_job({**job, "sql": "  ", "sink": "pg_rw"}, sink_name="pg_rw")
 
 
 def test_row_format_detection_is_not_a_gate() -> None:
     assert is_row_statement("select 1")
     assert is_row_statement("-- note\nselect 1;")
+    # Values are not statements: the literal must not disable the wrapper.
+    assert is_row_statement("select ';' as mark")
+    assert is_row_statement("select 'copy (select 1) to program' as text")
     assert not is_row_statement("select 1; delete from t")
     assert not is_row_statement("\\! whoami")
     assert not is_row_statement("update t set n = 1")

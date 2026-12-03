@@ -1221,15 +1221,18 @@ class PassboltSinkDispatcher:
             raise ProviderError("Passbolt job size bound is invalid")
         try:
             info = path.lstat()
-            if (
-                path.is_symlink()
-                or not stat.S_ISREG(info.st_mode)
-                or not _trusted_owner(info.st_uid)
-                or not _not_group_writable(info.st_mode)
-                or not _private_mode(info.st_mode)
-                or not 0 < info.st_size <= max_bytes
-            ):
-                raise PermissionError("Passbolt job file permissions are unsafe")
+        except OSError as exc:
+            raise PermissionError("Passbolt job is missing or invalid") from exc
+        if (
+            path.is_symlink()
+            or not stat.S_ISREG(info.st_mode)
+            or not _trusted_owner(info.st_uid)
+            or not _not_group_writable(info.st_mode)
+            or not _private_mode(info.st_mode)
+            or not 0 < info.st_size <= max_bytes
+        ):
+            raise PermissionError("Passbolt job file permissions are unsafe")
+        try:
             descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             with os.fdopen(descriptor, "rb") as handle:
                 raw = handle.read(max_bytes + 1)

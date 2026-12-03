@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+The PostgreSQL read sink trusts the database's read-only mode:
+
+- `pg_ro` no longer inspects SQL text. It sets `default_transaction_read_only=on` for the psql
+  session and lets PostgreSQL reject writes, so `SELECT`-only allowlists, keyword/function
+  deny lists and the optional `sqlglot` parser are gone. The job envelope still checks
+  `version`, `sink`, non-empty SQL, size, `max_rows` and `statement_timeout_ms`.
+- The `pg_ro` / `pg_rw` split remains: a job names its sink, so the entries cannot be swapped,
+  and only `pg_ro` turns on the read-only session option.
+- Only row-returning statements are wrapped for the JSON answer format. `SET` and
+  multi-statement scripts now reach psql as written in `pg_ro` too; the read-only session —
+  not the wrapper — refuses database writes.
+- Both `pg_ro` and `pg_rw` reject SQL whose first non-space character is `\`. psql would run
+  it as a meta-command before the server sees any SQL, and `\!` is a shell command on the sink
+  host. `COPY ... TO/FROM PROGRAM` is rejected for the same reason: it runs a shell command on
+  the database server and the read-only transaction does not stop it. String literals and
+  comments that merely mention these forms are ignored.
+- A psql exit code 1 with a server `ERROR:` (read-only refusal or statement timeout) reports
+  `remote_error` instead of the generic `psql invocation failed`.
+- A job file with unsafe mode bits reports "permissions are unsafe" again instead of the
+  generic "missing or invalid".
+
 ## 0.11.6
 
 The web sink attaches to whichever browser holds the tab:

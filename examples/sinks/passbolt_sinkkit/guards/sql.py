@@ -1,4 +1,11 @@
-"""Read-only SQL guard: one statement, no writes, no dangerous functions."""
+"""PostgreSQL job envelope, shell-escape guard and row wrapper.
+
+The read sink sets ``default_transaction_read_only=on`` for its psql session and
+lets PostgreSQL reject writes, so SQL is not parsed or checked for read-only
+content here. The guard only refuses the two forms that run a shell outside that
+session (a leading psql meta-command and ``COPY ... PROGRAM``), checks the job
+envelope, and decides whether a row statement can be wrapped for the JSON answer.
+"""
 
 from __future__ import annotations
 
@@ -11,97 +18,26 @@ MAX_ROWS_CEILING = 1_000
 DEFAULT_ROWS = 200
 DEFAULT_TIMEOUT_MS = 15_000
 
-_DENY_KEYWORDS = frozenset(
-    {
-        "insert",
-        "update",
-        "delete",
-        "merge",
-        "create",
-        "alter",
-        "drop",
-        "truncate",
-        "grant",
-        "revoke",
-        "copy",
-        "do",
-        "call",
-        "execute",
-        "set",
-        "reset",
-        "begin",
-        "start",
-        "commit",
-        "rollback",
-        "savepoint",
-        "release",
-        "discard",
-        "listen",
-        "notify",
-        "unlisten",
-        "vacuum",
-        "analyze",
-        "reindex",
-        "cluster",
-        "refresh",
-        "import",
-        "security",
-        "lock",
-        "into",
-        "outfile",
-        "load",
-        "handler",
-        "prepare",
-        "deallocate",
-        "declare",
-        "fetch",
-        "move",
-        "close",
-        "nextval",
-        "setval",
-        "currval",
-    }
-)
-_DENY_FUNCTIONS = frozenset(
-    {
-        "pg_read_file",
-        "pg_read_binary_file",
-        "pg_ls_dir",
-        "pg_ls_waldir",
-        "pg_ls_logdir",
-        "pg_ls_tmpdir",
-        "lo_export",
-        "lo_import",
-        "lo_unlink",
-        "lo_from_bytea",
-        "dblink",
-        "dblink_exec",
-        "dblink_connect",
-        "pg_terminate_backend",
-        "pg_cancel_backend",
-        "pg_reload_conf",
-        "pg_rotate_logfile",
-        "pg_switch_wal",
-        "pg_create_restore_point",
-        "pg_promote",
-        "pg_backup_start",
-        "pg_backup_stop",
-        "pg_stat_reset",
-        "pg_stat_reset_shared",
-        "pg_logical_emit_message",
-        "set_config",
-        "query_to_xml",
-        "query_to_xmlschema",
-        "database_to_xml",
-        "table_to_xml",
-        "pg_import_system_collations",
-        "pg_export_snapshot",
-    }
+_DOLLAR_TAG = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$")
+_COPY_PROGRAM = re.compile(
+    r"(?:^|;)\s*copy\b(?:(?!;).)*?\b(?:to|from)\s+program\b",
+    re.IGNORECASE | re.DOTALL,
 )
 
 
 def _strip_literals(sql: str) -> str:
-    """Blank out comments and literals, keeping identifiers and keywords."""
+    """Blank out literals, dollar-quoted bodies, quoted identifiers and comments.
+
+    The code-only view has two callers:
+
+    - ``is_row_statement`` must not treat a ``;`` or ``\\`` inside a value as a
+      second statement or a psql meta-command;
+    - ``_uses_copy_program`` must not match the phrase inside a string or a
+      comment.
+
+    It is a small lexer, not a policy check: whatever it does not recognize as a
+    literal stays visible to those two callers.
+    """
     out: list[str] = []
     index = 0
     length = len(sql)
@@ -128,42 +64,29 @@ def _strip_literals(sql: str) -> str:
             out.append(" ")
         elif char == '"':
             index += 1
-            buffer: list[str] = []
             while index < length:
                 if sql[index] == '"':
                     if index + 1 < length and sql[index + 1] == '"':
-                        buffer.append('"')
                         index += 2
                         continue
                     index += 1
                     break
-                buffer.append(sql[index])
                 index += 1
-            out.append(" " + "".join(buffer).lower() + " ")
+            out.append(" ")
+        elif char == "$" and (tag := _DOLLAR_TAG.match(sql, index)) is not None:
+            marker = tag.group(0)
+            end = sql.find(marker, tag.end())
+            index = length if end < 0 else end + len(marker)
+            out.append(" ")
         else:
             out.append(char)
             index += 1
     return "".join(out)
 
 
-def _parsed(sql: str) -> list[str]:
-    """Transport checks shared by both modes: one statement, no meta-commands."""
-    if not isinstance(sql, str) or not sql.strip():
-        raise JobError("sql is required")
-    if len(sql.encode("utf-8")) > MAX_SQL_BYTES:
-        raise JobError("sql is too large")
-    body = _strip_literals(sql).strip()
-    if "\\" in body:
-        # psql meta-commands (\!, \o, \copy) are shell and file access, not SQL.
-        raise JobError("psql meta-commands are not allowed")
-    if body.endswith(";"):
-        body = body[:-1].rstrip()
-    if ";" in body:
-        raise JobError("multiple statements are not allowed")
-    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_$]*", body.lower())
-    if not tokens:
-        raise JobError("sql is empty")
-    return tokens
+def _uses_copy_program(sql: str) -> bool:
+    """Whether a COPY statement asks PostgreSQL to run a shell command."""
+    return bool(_COPY_PROGRAM.search(_strip_literals(sql)))
 
 
 def is_row_statement(sql: str) -> bool:
@@ -183,43 +106,31 @@ def is_row_statement(sql: str) -> bool:
     return body.lower().startswith(("select", "with", "values", "table"))
 
 
-def validate_readonly_sql(sql: str) -> None:
-    """Reject anything that is not one read-only statement (fail closed).
-
-    PostgreSQL's READ ONLY transaction does not stop every side effect for a
-    superuser (file reads, COPY TO PROGRAM, dblink...). This lexical guard plus
-    the read-only transaction is the minimum defence until a dedicated
-    read-only role exists.
-    """
-    tokens = _parsed(sql)
-    if tokens[0] not in {"select", "with", "values", "table"}:
-        raise JobError("only SELECT/WITH/UNION/TABLE/VALUES queries are allowed")
-    if tokens[0] == "with" and "select" not in tokens:
-        raise JobError("WITH must contain a SELECT")
-    for token in tokens:
-        if token in _DENY_KEYWORDS:
-            raise JobError(f"forbidden keyword: {token}")
-        if token in _DENY_FUNCTIONS:
-            raise JobError(f"forbidden function: {token}")
+def statement_text(sql: str) -> str:
+    """The statement without trailing whitespace or semicolons."""
+    return sql.strip().rstrip(";").strip()
 
 
 def wrap_readonly_query(sql: str, max_rows: int) -> str:
-    """Bound a validated statement and ask for one JSON object per row.
+    """Bound a statement and ask for one JSON object per row.
 
     `row_to_json` keeps PostgreSQL types (numbers stay numbers, NULL stays null) and
     escapes newlines, so every line is one complete row. `-c` has no fetch size, so the
     outer LIMIT is the only row bound psql can apply.
     """
-    body = sql.strip().rstrip(";").strip()
+    body = statement_text(sql)
     return f'SELECT row_to_json("_pb")::text FROM ({body}) AS "_pb" LIMIT {int(max_rows) + 1}'
 
 
-def validate_pg_job(job: object, *, read_only: bool = True, sink_name: str = "pg_ro") -> dict:
-    """Validate one PostgreSQL job.
+def validate_pg_job(job: object, *, sink_name: str = "pg_ro") -> dict:
+    """Validate the job envelope. SQL text is otherwise not inspected.
 
-    ``read_only`` is a property of the sink, not of the server: the read sink runs
-    this with True, the write sink passes False explicitly, and the job must name
-    the sink it was written for.
+    Both sinks refuse the two statements that run shell commands outside the
+    read-only transaction: a leading backslash (a psql meta-command such as
+    `\\!`) and `COPY ... TO/FROM PROGRAM`. A job names the sink it was written
+    for, so the read and write entries cannot be swapped. The read entry is
+    read-only because of the session option the executor sets, not because of
+    anything this function decides.
     """
     if not isinstance(job, dict):
         raise JobError("job must be an object")
@@ -235,10 +146,14 @@ def validate_pg_job(job: object, *, read_only: bool = True, sink_name: str = "pg
         raise JobError("sql is required")
     if len(sql.encode("utf-8")) > MAX_SQL_BYTES:
         raise JobError("sql is too large")
-    if read_only:
-        validate_readonly_sql(sql)
-    # The write sink does not inspect the SQL at all: it reaches psql as written,
-    # multiple statements and psql meta-commands included.
+    if sql.lstrip().startswith("\\"):
+        # psql turns a leading backslash into a meta-command. `\!` runs a shell
+        # command on the sink host and the read-only transaction never sees it.
+        raise JobError("psql meta-commands are not allowed")
+    if _uses_copy_program(sql):
+        # COPY ... TO/FROM PROGRAM runs a shell command on the database server;
+        # a read-only transaction does not block that side effect.
+        raise JobError("COPY ... PROGRAM is not allowed")
     max_rows = job.get("max_rows", DEFAULT_ROWS)
     if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= MAX_ROWS_CEILING:
         raise JobError("max_rows is out of range")

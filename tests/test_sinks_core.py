@@ -35,7 +35,7 @@ from passbolt_sinkkit.executors import web as web_exec  # noqa: E402
 from passbolt_sinkkit.guards import android as android_guard  # noqa: E402
 from passbolt_sinkkit.guards import ssh as ssh_guard  # noqa: E402
 from passbolt_sinkkit.guards import web as web_guard  # noqa: E402
-from passbolt_sinkkit.guards.sql import validate_pg_job, validate_readonly_sql  # noqa: E402
+from passbolt_sinkkit.guards.sql import validate_pg_job  # noqa: E402
 
 PG_SCHEMES = frozenset({"postgresql", "postgres"})
 WEB_SCHEMES = frozenset({"https"})
@@ -483,38 +483,38 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_pg_guard_accepts_read_only_sql() -> None:
+def test_pg_job_only_blocks_shell_escapes() -> None:
+    """SQL text is not filtered, but psql and PostgreSQL shell escapes are refused."""
     for sql in (
         "select 1",
-        "SELECT now(), current_user",
-        "with x as (select 1) select * from x",
-        "select 'set; copy; do' as literal",
-        "select * from t where id = 1;",
-        "values (1), (2)",
-    ):
-        validate_readonly_sql(sql)
-
-
-@pytest.mark.parametrize(
-    "sql",
-    [
         "set role postgres",
         "select 1; drop table t",
-        "copy (select 1) to program 'id'",
+        "copy (select 1) to stdout",
+        "copy t to '/tmp/x'",
+        "select 'copy (select 1) to program ''id''' as literal",
+        "select $$copy (select 1) to program 'id'$$ as literal",
         "do $$ begin perform 1; end $$",
-        "call proc()",
-        "select pg_read_file('/etc/passwd')",
-        "select lo_export(1, '/tmp/x')",
         "with x as (delete from t returning *) select * from x",
         "select * into new_table from t",
-        "select nextval('s')",
-        "begin",
-        "",
-    ],
-)
-def test_pg_guard_rejects_writes_and_unsafe_calls(sql: str) -> None:
-    with pytest.raises(JobError):
-        validate_readonly_sql(sql)
+    ):
+        assert validate_pg_job({"version": 1, "sink": "pg_ro", "sql": sql})["sql"] == sql
+
+    for sql in ("\\! whoami", "  \\! whoami", "\\copy (select 1) to '/tmp/x'"):
+        with pytest.raises(JobError, match="meta-commands"):
+            validate_pg_job({"version": 1, "sink": "pg_ro", "sql": sql})
+        with pytest.raises(JobError, match="meta-commands"):
+            validate_pg_job({"version": 1, "sink": "pg_rw", "sql": sql}, sink_name="pg_rw")
+
+    for sql in (
+        "copy (select 1) to program 'id'",
+        "copy t from program 'id'",
+        "select 1; copy t to program 'id'",
+        "copy t to /* comment */ program 'id'",
+    ):
+        with pytest.raises(JobError, match="COPY ... PROGRAM"):
+            validate_pg_job({"version": 1, "sink": "pg_ro", "sql": sql})
+        with pytest.raises(JobError, match="COPY ... PROGRAM"):
+            validate_pg_job({"version": 1, "sink": "pg_rw", "sql": sql}, sink_name="pg_rw")
 
 
 def test_pg_job_limits() -> None:
@@ -976,7 +976,7 @@ def test_cli_reports_invalid_job_without_dependencies(tmp_path: Path) -> None:
         "username": "u",
         "password": "p",
         "target": {"host": "db", "port": 5432, "database": "postgres"},
-        "job": {"version": 1, "sink": "pg_ro", "sql": "set role postgres"},
+        "job": {"version": 1, "sink": "pg_ro", "sql": "  "},
     }
     completed = subprocess.run(
         [sys.executable, str(SINKS / "pg_query.py"), "--result-dir", str(result_dir)],
@@ -988,6 +988,28 @@ def test_cli_reports_invalid_job_without_dependencies(tmp_path: Path) -> None:
     assert completed.returncode == 2
     payload = json.loads((result_dir / "pg_ro-last.json").read_text(encoding="utf-8"))
     assert payload["status"] == "invalid_job" and payload["exit_code"] == 2
+
+
+def test_cli_read_entry_does_not_filter_sql(tmp_path: Path) -> None:
+    """The read sink sends the text too; PostgreSQL's read-only transaction refuses it."""
+    result_dir = tmp_path / "results"
+    envelope = {
+        "resource_id": "x",
+        "username": "u",
+        "password": "p",
+        "target": {"host": "db", "port": 5432, "database": "postgres"},
+        "job": {"version": 1, "sink": "pg_ro", "sql": "set role postgres"},
+    }
+    completed = subprocess.run(
+        [sys.executable, str(SINKS / "pg_query.py"), "--result-dir", str(result_dir)],
+        input=json.dumps(envelope),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 3
+    payload = json.loads((result_dir / "pg_ro-last.json").read_text(encoding="utf-8"))
+    assert payload["status"] != "invalid_job" and payload["sink"] == "pg_ro"
 
 
 def test_cli_write_entry_accepts_the_same_job(tmp_path: Path) -> None:

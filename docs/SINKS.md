@@ -12,7 +12,7 @@ URI записи Passbolt; агент не может её переопреде�
 | Слой | Файлы | Отвечает |
 |---|---|---|
 | envelope | `passbolt_sinkkit/envelope.py` | конверт, target из URI записи, лимиты |
-| guards | `guards/web.py`, `guards/sql.py`, `guards/ssh.py`, `guards/android.py` | что разрешено: вкладка/шаги, read-only SQL, профили и каталоги |
+| guards | `guards/web.py`, `guards/sql.py`, `guards/ssh.py`, `guards/android.py` | что разрешено: вкладка/шаги, конверт SQL-job'а, профили и каталоги |
 | guards/files | `guards/files.py` | одна политика для приватных JSON-профилей (обычный файл, не symlink, размер, mode-биты, форма `profiles`) — чтобы web/ssh/android не расходились |
 | executors | `executors/web.py`, `executors/pg.py`, `executors/psql.py`, `executors/ssh.py`, `executors/android.py` | CDP, psql, paramiko, uiautomator2 — только исполнение |
 | runtime | `passbolt_sinkkit/runtime.py` | **единственное место, знающее ОС**: режимные биты, системные пути для дочернего процесса, `chmod`, `O_NOFOLLOW`, файловый замок (`fcntl`/`msvcrt`), UTF-8 stdio |
@@ -91,12 +91,19 @@ read-only запросы, отчёт в `results/pg_exec-last.json` (0600) и о
 **Две записи, две политики.** `pg_ro` и `pg_rw` — это один и тот же `pg_query.py`, но разные
 записи реестра: `pg_ro` запускается в режиме чтения, `pg_rw` — с флагом `--write`.
 
-- `pg_ro`: одна инструкция `SELECT/WITH/TABLE/VALUES`, запрет `_DENY_KEYWORDS`/`_DENY_FUNCTIONS`,
-  `PGOPTIONS=…default_transaction_read_only=on`, обёртка с `LIMIT`.
-- `pg_rw`: guard **не проверяет SQL вовсе** — текст уходит в psql как есть: несколько
-  инструкций, `DO`-блоки, тела функций, psql-метакоманды. Проверяется только конверт job'а
-  (`version`, `sink`, непустой `sql`, размер). `-c '\! …'` psql выполняет как команду
-  оболочки **на машине, где запущен sink**, а не на сервере БД.
+- `pg_ro`: SQL-текст **не проверяется на read-only** — он уходит в psql как есть, а сессия
+  открывается с `PGOPTIONS=…default_transaction_read_only=on`, поэтому запись отклоняет сам
+  PostgreSQL.
+  Проверяется только конверт job'а и лимиты (`version`, `sink`, непустой `sql`, размер,
+  `max_rows`, `statement_timeout_ms`). Одиночный row-запрос оборачивается с `LIMIT` ради
+  формата ответа.
+- `pg_rw`: guard **не проверяет SQL на read-only** — текст уходит в psql как есть: несколько
+  инструкций, `DO`-блоки, тела функций. Проверяется только конверт job'а (`version`, `sink`,
+  непустой `sql`, размер) и то же правило для shell-эскейпов.
+- Общее правило для обоих: отклоняются `COPY ... TO/FROM PROGRAM` и SQL, начинающийся с `\`
+  (после пробелов). Иначе `\!` или `COPY ... PROGRAM` выполнили бы команду оболочки на хосте
+  синка или сервере БД, не доходя до read-only транзакции. Это не проверка read-only SQL, а
+  защита от shell-эскейпов.
 - Job обязан называть свой sink (`"sink": "pg_ro"` или `"pg_rw"`), поэтому записи нельзя
   перепутать: job для чтения не выполнится записью и наоборот.
 - Одиночный `SELECT` оборачивается в обоих режимах — это формат ответа, не защита. В результат
@@ -364,18 +371,18 @@ digest; подмена между подготовкой и запуском о�
 uv run python scripts/passbolt_job.py pg --sql-file query.sql
 ```
 
-Исполнение: `options=-c default_transaction_read_only=on`, `BEGIN TRANSACTION
-READ ONLY`, `SET LOCAL statement_timeout`, ровно один statement, лимит строк и
-1 MiB результата. SQL проверяется консервативным allowlist: только
-`SELECT/WITH/UNION/TABLE/VALUES`; запрещены DML/DDL, `SET`, `COPY`, `DO`, `CALL`,
-`EXPLAIN ANALYZE`, multi-statement и опасные функции (`pg_read_file`, `dblink`,
-`lo_export`, `nextval`, ...). Если в окружении есть `sqlglot`, он используется
-как дополнительный парсер.
+Исполнение: `options=-c default_transaction_read_only=on`, `SET LOCAL
+statement_timeout`, лимит строк и 1 MiB результата. SQL-текст не разбирается и не
+фильтруется по read-only: sink отправляет его в psql как есть, а запись отклоняет
+read-only сессия PostgreSQL. Row-запрос оборачивается в `row_to_json` + `LIMIT` только
+ради формата ответа; несколько инструкций проходят без обёртки. Строка, начинающаяся с
+`\`, отклоняется до psql — это psql-метакоманда, а не SQL. `COPY ... TO/FROM PROGRAM`
+тоже отклоняется: иначе PostgreSQL выполнил бы команду оболочки на сервере БД.
 
 Важно: read-only транзакция не защищает от всех побочных эффектов, если логин из
-Passbolt — суперпользователь. Основная защита — парсер + гранты; при возможности
-заведите отдельную роль `passbolt_ro` с `default_transaction_read_only=on` и
-только `SELECT`.
+Passbolt — суперпользователь (`pg_read_file`, `dblink` и т. п.). При возможности
+заведите отдельную роль `passbolt_ro` с `default_transaction_read_only=on` и только
+`SELECT`.
 
 ### SSH
 

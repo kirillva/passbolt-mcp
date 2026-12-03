@@ -137,7 +137,7 @@ def main(protocol: str | None = None, argv: list[str] | None = None) -> int:
             return 0
         if protocol == "pg":
             read_only = not bool(getattr(args, "write", False))
-            job = validate_pg_job(envelope.get("job"), read_only=read_only, sink_name=sink)
+            job = validate_pg_job(envelope.get("job"), sink_name=sink)
             payload = pg_executor.run(
                 target,
                 username,

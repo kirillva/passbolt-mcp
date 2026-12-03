@@ -67,7 +67,7 @@ def _pg(args: argparse.Namespace) -> dict[str, Any]:
         "max_rows": args.max_rows,
         "statement_timeout_ms": args.timeout_ms,
     }
-    validate_pg_job(job, read_only=not args.write, sink_name=sink)
+    validate_pg_job(job, sink_name=sink)
     return job
 
 

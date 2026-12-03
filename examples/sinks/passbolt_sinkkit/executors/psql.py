@@ -22,7 +22,7 @@ from typing import Any
 
 from passbolt_sinkkit import runtime
 from passbolt_sinkkit.errors import RemoteFailure, SinkError, SinkTimeout, TargetError
-from passbolt_sinkkit.guards.sql import is_row_statement, wrap_readonly_query
+from passbolt_sinkkit.guards.sql import is_row_statement, statement_text, wrap_readonly_query
 
 MAX_RESULT_BYTES = 1_048_576
 MAX_STDERR_BYTES = 4_096
@@ -233,7 +233,7 @@ def _run(
 
 def _columns(binary: str, target: dict[str, Any], username: str, sql: str, env: dict[str, str]) -> list[str]:
     """Header of the wrapped query without fetching rows (cheap plan-only probe)."""
-    probe = f'SELECT * FROM ({sql.rstrip().rstrip(";")}) AS "_pb" LIMIT 0'
+    probe = f'SELECT * FROM ({sql}) AS "_pb" LIMIT 0'
     argv = [
         binary, "-X", "-q", "-w", "-v", "ON_ERROR_STOP=1", "--csv",
         "-h", str(target["host"]), "-p", str(int(target["port"])),
@@ -278,13 +278,11 @@ def query(
     """Run one statement through psql; the sink's mode decides whether writes are allowed."""
     binary = psql_path(psql)
     version = _version(binary)
-    # In read-only mode every statement is wrapped; otherwise only row-returning
-    # statements are, so the answer keeps the one-JSON-object-per-line format.
-    wrapped = (
-        wrap_readonly_query(sql, max_rows)
-        if read_only or is_row_statement(sql)
-        else sql.strip().rstrip(";")
-    )
+    # Only row-returning statements are wrapped, so the answer keeps the
+    # one-JSON-object-per-line format. Everything else reaches psql as written;
+    # in read-only mode the session option is what refuses writes.
+    row_query = is_row_statement(sql)
+    wrapped = wrap_readonly_query(sql, max_rows) if row_query else sql.strip().rstrip(";")
     timeout_seconds = CONNECT_TIMEOUT_SECONDS + statement_timeout_ms / 1000 + CLIENT_GRACE_SECONDS
     directory = Path(tempfile.mkdtemp(prefix="passbolt-pg-"))
     runtime.restrict_directory(directory)
@@ -304,14 +302,16 @@ def query(
         if not capped:
             if code == 2:
                 raise TargetError("database connection failed")
-            if code == 3:
-                raise RemoteFailure("query failed")
             if code != 0:
                 marker = stderr.decode("utf-8", "replace")
                 if "postgresql-client" in marker and "install" in marker:
                     raise RemoteFailure(
                         "psql is the distribution wrapper and no versioned client is installed"
                     )
+                # psql 18 exits 1 for a server-side SQL error raised through -c
+                # (exit 3 is the script mode); both mean the database refused it.
+                if code == 3 or "ERROR:" in marker:
+                    raise RemoteFailure("query failed")
                 raise SinkError("psql invocation failed")
 
         text = stdout.decode("utf-8", "replace")
@@ -332,7 +332,8 @@ def query(
         if len(rows) > max_rows:
             rows = rows[:max_rows]
             truncated = True
-        columns = list(rows[0]) if rows else _columns(binary, target, username, sql, env)
+        probe_sql = statement_text(sql) if row_query else sql
+        columns = list(rows[0]) if rows else _columns(binary, target, username, probe_sql, env)
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
