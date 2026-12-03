@@ -16,7 +16,11 @@ The web sink attaches to whichever browser holds the tab:
   browser that answered and why its tabs did not match. The result file now
   carries `cdp_endpoint`, so the browser that received the input is auditable.
 - `scripts/install_sinks.py --cdp <endpoint>` pins the browser in the registry
-  command, for setups where the CDP port is outside the scanned block.
+  command, for setups where the CDP port is outside the scanned block. The pin
+  now survives reinstalls: omitting `--cdp` keeps the value already in the
+  registry instead of rebuilding the command from defaults, and `--cdp auto`
+  removes the pin. Previously an unrelated reinstall silently dropped it and the
+  sink went back to scanning 9222–9232.
 
 ## 0.11.5
 

@@ -440,6 +440,10 @@ uv run python scripts/install_sinks.py \
 uv run python scripts/install_sinks.py ... --cdp 9322
 ```
 
+Пин сохраняется при повторных установках: если `--cdp` не указан, скрипт берёт
+значение, уже записанное в реестре, а не пересобирает команду с автосканом.
+Снять пин — `--cdp auto` (флаг из команды синка удаляется).
+
 ## Результаты и коды выхода
 
 Результаты: `secrets/sinks/results/<sink_ref>-last.json` (0600) — статус, host/port,

@@ -212,6 +212,42 @@ def _python_map(values: list[str], fallback: Path) -> dict[str, Path]:
     return mapping
 
 
+CDP_FLAG = "--cdp"
+
+
+def _pinned_cdp(sink: Any) -> str | None:
+    """The ``--cdp`` value already written into a registry command, if any."""
+    if not isinstance(sink, dict):
+        return None
+    command = sink.get("command")
+    if not isinstance(command, list):
+        return None
+    for index, item in enumerate(command):
+        if item != CDP_FLAG:
+            continue
+        if index + 1 >= len(command):
+            return None
+        value = command[index + 1]
+        return value.strip() if isinstance(value, str) and value.strip() else None
+    return None
+
+
+def _resolve_cdp(flag: str | None, sink: Any) -> str | None:
+    """Keep an existing pin unless the operator asks otherwise.
+
+    Rebuilding the command from defaults used to drop the endpoint silently: an operator
+    who pinned ``--cdp 9322`` and later reinstalled for an unrelated reason woke up with a
+    sink that scanned 9222-9232 again. Omitting the flag now preserves the pin; ``--cdp
+    auto`` removes it and returns the sink to its own scan.
+    """
+    if flag is None:
+        return _pinned_cdp(sink)
+    value = flag.strip()
+    if value.lower() in {"", "auto", "none"}:
+        return None
+    return value
+
+
 def _install_script(source: Path, target: Path, interpreter: Path) -> str:
     payload = source.read_bytes()
     if not payload.startswith(b"#!"):
@@ -300,8 +336,8 @@ def main() -> int:
         default=None,
         help=(
             "CDP endpoint(s) for login_fill: URL, host:port, port or a comma separated list. "
-            "Omit to leave the default 'auto', which attaches to the local browser that holds "
-            "the tab."
+            "Omit to keep the endpoint already pinned in the registry (or the sink's own "
+            "'auto' scan when none is pinned). Pass 'auto' to remove an existing pin."
         ),
     )
     args = parser.parse_args()
@@ -314,18 +350,6 @@ def main() -> int:
         directory.chmod(0o700)
     interpreters = _python_map(args.python, Path(sys.executable))
     only = {item.strip() for item in args.only.split(",") if item.strip()}
-    definitions = _defaults(
-        dest,
-        state,
-        args.pg_sslmode,
-        args.pg_sslrootcert,
-        args.psql,
-        args.android_adb,
-        interpreters,
-        args.cdp,
-    )
-    if only - set(definitions):
-        raise SystemExit(f"unknown sink in --only: {', '.join(sorted(only - set(definitions)))}")
 
     try:
         document = json.loads(config_path.read_text(encoding="utf-8"))
@@ -335,6 +359,19 @@ def main() -> int:
         raise SystemExit("sink registry is invalid")
     document["version"] = 3
     sinks = document["sinks"]
+
+    definitions = _defaults(
+        dest,
+        state,
+        args.pg_sslmode,
+        args.pg_sslrootcert,
+        args.psql,
+        args.android_adb,
+        interpreters,
+        _resolve_cdp(args.cdp, sinks.get("login_fill")),
+    )
+    if only - set(definitions):
+        raise SystemExit(f"unknown sink in --only: {', '.join(sorted(only - set(definitions)))}")
 
     bundle = _install_bundle(dest)
     installed = []

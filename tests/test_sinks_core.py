@@ -881,12 +881,10 @@ def _install(tmp_path: Path, only: str = "login_fill,pg_ro") -> tuple[Path, Path
     return dest, config, state
 
 
-def test_install_sinks_pins_the_cdp_endpoint(tmp_path: Path) -> None:
-    dest = tmp_path / "sinks"
-    config = tmp_path / "sinks.json"
+def _install_once(
+    tmp_path: Path, config: Path, dest: Path, *extra: str, only: str = "login_fill"
+) -> dict[str, Any]:
     state = tmp_path / "state"
-    config.write_text(json.dumps({"sinks": {}, "policies": {"default": {}}}), encoding="utf-8")
-    config.chmod(0o600)
     result = subprocess.run(
         [
             sys.executable,
@@ -898,26 +896,46 @@ def test_install_sinks_pins_the_cdp_endpoint(tmp_path: Path) -> None:
             "--state",
             str(state),
             "--only",
-            "login_fill",
+            only,
             "--python",
             f"login_fill={sys.executable}",
-            "--cdp",
-            "9322",
+            *extra,
         ],
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    document = json.loads(config.read_text(encoding="utf-8"))
-    command = document["sinks"]["login_fill"]["command"]
-    assert command[-2:] == ["--cdp", "9322"]
-    # Without the flag the sink keeps its own default: attach to whatever local
+    return json.loads(config.read_text(encoding="utf-8"))
+
+
+def test_install_sinks_pins_the_cdp_endpoint(tmp_path: Path) -> None:
+    dest = tmp_path / "sinks"
+    config = tmp_path / "sinks.json"
+    config.write_text(json.dumps({"sinks": {}, "policies": {"default": {}}}), encoding="utf-8")
+    config.chmod(0o600)
+
+    document = _install_once(tmp_path, config, dest, "--cdp", "9322")
+    assert document["sinks"]["login_fill"]["command"][-2:] == ["--cdp", "9322"]
+
+    # A reinstall for an unrelated reason must not drop the pin: rebuilding the
+    # command from defaults silently returned the sink to scanning 9222-9232.
+    document = _install_once(tmp_path, config, dest)
+    assert document["sinks"]["login_fill"]["command"][-2:] == ["--cdp", "9322"]
+
+    # A different endpoint replaces it, and "auto" is how the pin is removed.
+    document = _install_once(tmp_path, config, dest, "--cdp", "9223")
+    assert document["sinks"]["login_fill"]["command"][-2:] == ["--cdp", "9223"]
+    document = _install_once(tmp_path, config, dest, "--cdp", "auto")
+    assert "--cdp" not in document["sinks"]["login_fill"]["command"]
+
+    # Without any pin the sink keeps its own default: attach to whatever local
     # browser holds the tab, so a pinned port never becomes a hidden requirement.
     (tmp_path / "plain").mkdir()
-    dest, config, _ = _install(tmp_path / "plain", only="login_fill")
-    unpinned = json.loads(config.read_text(encoding="utf-8"))["sinks"]["login_fill"]["command"]
-    assert "--cdp" not in unpinned
+    document = _install_once(
+        tmp_path / "plain", tmp_path / "plain" / "sinks.json", tmp_path / "plain" / "sinks"
+    )
+    assert "--cdp" not in document["sinks"]["login_fill"]["command"]
 
 
 def test_install_sinks_pins_entrypoint_and_bundle(tmp_path: Path) -> None:
