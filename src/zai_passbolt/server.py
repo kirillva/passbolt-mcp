@@ -11,7 +11,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.server.auth.providers.jwt import JWTVerifier
 
-from zai_passbolt import __version__
+from zai_passbolt import __version__, discover_compat
 from zai_passbolt.agent_layer import apply as apply_agent_layer
 from zai_passbolt.agent_layer import router_instructions
 from zai_passbolt.agent_profile import PROFILE
@@ -90,6 +90,9 @@ def create_server(
     registrar = ToolRegistrar(server, runtime)
     register_tools(registrar, runtime)
     apply_agent_layer(server, PROFILE)
+    # 2026-07-28 clients open the session with `server/discover` instead of
+    # `initialize`; the pinned mcp 1.30.x SDK needs the compatibility layer.
+    discover_compat.register(server._mcp_server)
     return server
 
 
