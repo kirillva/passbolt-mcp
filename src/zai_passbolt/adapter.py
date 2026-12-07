@@ -44,14 +44,20 @@ V5_DEFAULT_RESOURCE_TYPE_ID = "dd1f723d-0d1e-513f-8218-4055dc0530d0"
 V5_PIN_CODE_RESOURCE_TYPE_ID = "4357bbc7-ed4d-52ff-b59d-9f7f17881bb3"
 # Legacy v4 "password and description": plaintext metadata, secrets encrypted per user.
 V4_PASSWORD_DESCRIPTION_RESOURCE_TYPE_ID = "a28a04cd-6f53-518a-967c-9963bf9cec51"
+V4_PASSWORD_STRING_RESOURCE_TYPE_ID = "669f8c64-242a-59fb-92fc-81f660975fd3"
+V5_PASSWORD_STRING_RESOURCE_TYPE_ID = "761e5863-e17e-5ded-b3c2-76ffd5d0a2dc"
+# These resource types encrypt the password text itself; every other type encrypts a JSON object.
+STRING_SECRET_RESOURCE_TYPE_IDS = frozenset(
+    {V4_PASSWORD_STRING_RESOURCE_TYPE_ID, V5_PASSWORD_STRING_RESOURCE_TYPE_ID}
+)
 # Passbolt derives resource type ids as UUIDv5(PASSBOLT_SEED, "resource-types.id.<slug>")
 # (passbolt_api ResourceType entity). Only the slug label is projected to MCP callers.
 RESOURCE_TYPE_SLUGS = {
-    "669f8c64-242a-59fb-92fc-81f660975fd3": "password-string",
-    "a28a04cd-6f53-518a-967c-9963bf9cec51": "password-and-description",
+    V4_PASSWORD_STRING_RESOURCE_TYPE_ID: "password-string",
+    V4_PASSWORD_DESCRIPTION_RESOURCE_TYPE_ID: "password-and-description",
     "05ba5c75-504d-5ad6-819a-83af68867d86": "totp",
     "8cca88d9-a3f6-56df-b860-3ef08de5c5c4": "password-description-totp",
-    "761e5863-e17e-5ded-b3c2-76ffd5d0a2dc": "v5-password-string",
+    V5_PASSWORD_STRING_RESOURCE_TYPE_ID: "v5-password-string",
     V5_DEFAULT_RESOURCE_TYPE_ID: "v5-default",
     "bb2280b5-c4d9-569c-9337-62b307f1139c": "v5-totp-standalone",
     "7438294d-f71c-5164-ba95-d9e60e295564": "v5-default-with-totp",
@@ -62,10 +68,9 @@ RESOURCE_TYPE_SLUGS = {
 # Existing v5 metadata may carry up to 32 uris; v5-pin-code (5.12+) has none.
 MAX_READ_URIS = 32
 # Resource types update_resource can rewrite without changing their type. Any other type fails closed.
-V5_PASSWORD_STRING_RESOURCE_TYPE_ID = "669f8c64-242a-59fb-92fc-81f660975fd3"
-# v5 metadata shapes this server can rewrite losslessly (same name/username/uris/description envelope).
+# v5-password-string metadata has no custom_fields, so it is not part of the lossless rewrite yet.
 UPDATABLE_RESOURCE_TYPE_IDS = frozenset(
-    {V5_DEFAULT_RESOURCE_TYPE_ID, V5_PIN_CODE_RESOURCE_TYPE_ID, V5_PASSWORD_STRING_RESOURCE_TYPE_ID}
+    {V5_DEFAULT_RESOURCE_TYPE_ID, V5_PIN_CODE_RESOURCE_TYPE_ID, V4_PASSWORD_STRING_RESOURCE_TYPE_ID}
 )
 # v5-pin-code metadata properties per passbolt_api SlugDefinition::v5PinCode(): name, description, icon.
 PIN_CODE_UPDATE_FIELDS = frozenset({"name", "description"})
@@ -1771,8 +1776,7 @@ class PassboltAdapter:
     async def _decrypt_text(self, armored: str, *, expected_signer: str | None = None) -> str:
         return await self._gpg(["--decrypt"], stdin=armored, expected_signer=expected_signer)
 
-    async def _encrypt_json(self, value: Mapping[str, Any], recipient: str) -> str:
-        plaintext = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    async def _encrypt_text(self, plaintext: str, recipient: str) -> str:
         return await self._gpg(
             [
                 "--armor",
@@ -1789,6 +1793,10 @@ class PassboltAdapter:
             ],
             stdin=plaintext,
         )
+
+    async def _encrypt_json(self, value: Mapping[str, Any], recipient: str) -> str:
+        plaintext = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        return await self._encrypt_text(plaintext, recipient)
 
     async def _gpg_preflight(self) -> bool:
         if not self._decryption_configured():
@@ -2088,7 +2096,11 @@ class PassboltAdapter:
                     log_probe_failure(logger, "decrypt_canary_failed", trace)
                     return result
                 probe_step("secret_fetch", "provider_error")
-                secret = await self._secret_payload(str(resource_id))
+                known_type = resource.get("resource_type_id") if isinstance(resource, dict) else None
+                secret = await self._secret_payload(
+                    str(resource_id),
+                    resource_type_id=known_type if isinstance(known_type, str) and known_type else None,
+                )
                 result["decrypt_ready"] = bool(secret)
                 if not secret:
                     probe_step("secret_validate", "empty_secret")
@@ -2705,7 +2717,9 @@ class PassboltAdapter:
         validated_description = _text(description, "description", 10_000)
         validated_uri = _new_uri(uri)
         secret, sealed_path = await asyncio.to_thread(self._secret_from_source, secret_source)
-        encrypted_secret = await self._encrypt_json({"password": secret}, self.user_fingerprint)
+        # A v4 password-string secret is the password text itself. Wrapping it in
+        # {"password": ...} would put that JSON on screen in the vault's password field.
+        encrypted_secret = await self._encrypt_text(secret, self.user_fingerprint)
         payload = {
             "name": validated_name,
             "username": validated_username,
@@ -2851,24 +2865,31 @@ class PassboltAdapter:
                 metadata["description"] = _text(fields["description"], "description", 10_000)
             if "uri" in fields:
                 metadata["uris"] = _replace_primary_uri(metadata["uris"], fields["uri"])
-        secret_value: dict[str, Any] | None = None
+        secret_value: dict[str, Any] | str | None = None
         sealed_path: Path | None = None
         if "secret_source" in fields:
             source = fields["secret_source"]
             if not isinstance(source, Mapping):
                 raise ValueError("secret_source must be an object")
             self.validate_secret_source(source)
-            # Only the password changes. The existing secret is decrypted inside server custody to
-            # keep its description and custom fields; a secret outside the schema fails closed here,
-            # before the new password is read and before any encryption or write.
-            kept = preserved_v5_default_secret_fields(await self._secret_payload(resource_id))
-            password, sealed_path = await asyncio.to_thread(self._secret_from_source, source)
-            secret_value = {
-                "object_type": SECRET_DATA_OBJECT_TYPE,
-                "password": password,
-                "description": kept["description"],
-                "custom_fields": kept["custom_fields"],
-            }
+            if resource_type_id in STRING_SECRET_RESOURCE_TYPE_IDS:
+                # A password-string secret is the password text itself, never a JSON object.
+                password, sealed_path = await asyncio.to_thread(self._secret_from_source, source)
+                secret_value = password
+            else:
+                # Only the password changes. The existing secret is decrypted inside server custody
+                # to keep its description and custom fields; a secret outside the schema fails closed
+                # here, before the new password is read and before any encryption or write.
+                kept = preserved_v5_default_secret_fields(
+                    await self._secret_payload(resource_id, resource_type_id=resource_type_id)
+                )
+                password, sealed_path = await asyncio.to_thread(self._secret_from_source, source)
+                secret_value = {
+                    "object_type": SECRET_DATA_OBJECT_TYPE,
+                    "password": password,
+                    "description": kept["description"],
+                    "custom_fields": kept["custom_fields"],
+                }
         metadata_key = await self._metadata_key()
         payload: dict[str, Any] = {
             "folder_parent_id": resource.get("folder_parent_id"),
@@ -3116,7 +3137,7 @@ class PassboltAdapter:
         return str(user_id), str(fingerprint), str(armored)
 
     async def _encrypt_for_users(
-        self, users: Sequence[Mapping[str, Any]], secret_payload: Mapping[str, Any]
+        self, users: Sequence[Mapping[str, Any]], secret_payload: Mapping[str, Any] | str
     ) -> list[dict[str, str]]:
         rows: list[dict[str, str]] = []
         seen: set[str] = set()
@@ -3126,11 +3147,16 @@ class PassboltAdapter:
                 continue
             seen.add(user_id)
             await self._gpg(["--import"], stdin=armored)
-            rows.append({"user_id": user_id, "data": await self._encrypt_json(secret_payload, fingerprint)})
+            encrypted = (
+                await self._encrypt_text(secret_payload, fingerprint)
+                if isinstance(secret_payload, str)
+                else await self._encrypt_json(secret_payload, fingerprint)
+            )
+            rows.append({"user_id": user_id, "data": encrypted})
         return rows
 
     async def _encrypted_secrets_for_resource(
-        self, resource: Mapping[str, Any], secret_payload: Mapping[str, Any]
+        self, resource: Mapping[str, Any], secret_payload: Mapping[str, Any] | str
     ) -> list[dict[str, str]]:
         groups, users = await self._directory()
         by_user = {str(user.get("id")): user for user in users if user.get("id")}
@@ -3305,7 +3331,9 @@ class PassboltAdapter:
         await self._request("PUT", f"/share/resource/{quote(resource_id)}.json", payload=payload)
         return {"shared": True}
 
-    async def _secret_payload(self, resource_id: str) -> dict[str, Any]:
+    async def _secret_payload(
+        self, resource_id: str, *, resource_type_id: str | None = None
+    ) -> dict[str, Any]:
         probe_step("secret_fetch", "provider_error")
         response = await self._request(
             "GET", f"/secrets/resource/{quote(_uuid(resource_id, 'resource_id'))}.json"
@@ -3318,7 +3346,31 @@ class PassboltAdapter:
         if not isinstance(encrypted, str) or not encrypted:
             raise ProviderResponseError("Passbolt encrypted secret payload is unavailable")
         probe_step("secret_decrypt", "provider_error")
-        return await self._decrypt_json(encrypted)
+        plaintext = await self._decrypt_text(encrypted)
+        try:
+            value = json.loads(plaintext)
+        except json.JSONDecodeError:
+            # A string-secret type stores the password itself; anything else is a JSON object.
+            return {"password": plaintext}
+        if resource_type_id is None:
+            resource_type_id = await self._resource_type_id(resource_id)
+        if resource_type_id.lower() in STRING_SECRET_RESOURCE_TYPE_IDS:
+            # The password is opaque text. JSON syntax in it is not a secret envelope.
+            return {"password": plaintext}
+        if not isinstance(value, dict):
+            probe_reason("decrypted_payload_invalid")
+            raise ProviderResponseError("Passbolt decrypted payload is invalid")
+        return value
+
+    async def _resource_type_id(self, resource_id: str) -> str:
+        payload = await self._request(
+            "GET", f"/resources/{quote(_uuid(resource_id, 'resource_id'))}.json"
+        )
+        body = _unwrap(payload)
+        type_id = body.get("resource_type_id") if isinstance(body, dict) else None
+        if not isinstance(type_id, str) or not type_id:
+            raise ProviderResponseError("Passbolt resource type is unavailable")
+        return type_id.lower()
 
     async def use_secret(
         self,

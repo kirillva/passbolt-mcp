@@ -15,7 +15,7 @@ import pytest
 from test_product_tools import PROBE, SECRET, URL, probe_transport  # noqa: F401
 from test_runtime import RESOURCE, approve, harness
 
-from zai_passbolt.adapter import PassboltAdapter, PassboltSinkDispatcher
+from zai_passbolt.adapter import V5_DEFAULT_RESOURCE_TYPE_ID, PassboltAdapter, PassboltSinkDispatcher
 from zai_passbolt.doctor import diagnose
 from zai_passbolt.errors import SafeToolError
 from zai_passbolt.gpg_paths import gpg_path
@@ -211,9 +211,10 @@ async def test_password_update_approval_real_encryption_and_stale_revision(
     dispatched = []
 
     async def request(method, path, **kwargs):
-        if method == "GET":
-            assert path == f"/secrets/resource/{RESOURCE}.json"
+        if method == "GET" and path == f"/secrets/resource/{RESOURCE}.json":
             return {"body": {"data": encrypted_secret}}
+        if method == "GET" and path == f"/resources/{RESOURCE}.json":
+            return {"body": {"resource_type_id": V5_DEFAULT_RESOURCE_TYPE_ID}}
         assert method == "PUT" and path == f"/resources/{RESOURCE}.json"
         dispatched.append(kwargs["payload"])
         return {"body": {"id": RESOURCE}}
@@ -300,7 +301,10 @@ async def test_real_decrypt_selection_probe_replay_and_no_plaintext(
 
     async def request(method, path, **kwargs):
         requests.append((method, path))
-        assert method == "GET" and path == f"/secrets/resource/{RESOURCE}.json"
+        assert method == "GET"
+        if path == f"/resources/{RESOURCE}.json":
+            return {"body": {"resource_type_id": V5_DEFAULT_RESOURCE_TYPE_ID}}
+        assert path == f"/secrets/resource/{RESOURCE}.json"
         return {"body": {"data": encrypted}}
 
     monkeypatch.setattr(adapter, "_request", request)
@@ -320,12 +324,16 @@ async def test_real_decrypt_selection_probe_replay_and_no_plaintext(
     # A caller-supplied target_url is ignored; the record URI is the destination.
     result = await call("passbolt_use_secret", **{**args, "target_url": "https://other.example/"})
     assert result == {"delivered_to_sink": True}
-    assert len(requests) == len(probe_transport["requests"]) == 1
+    assert len(probe_transport["requests"]) == 1
+    assert [path for _, path in requests] == [
+        f"/secrets/resource/{RESOURCE}.json",
+        f"/resources/{RESOURCE}.json",
+    ]
     assert probe_transport["requests"][0].headers["Authorization"] == "Bearer " + SECRET
     _, restarted = harness(config, adapter)
     with pytest.raises(SafeToolError):
         await restarted("passbolt_use_secret", **args)
-    assert len(requests) == 1
+    assert len(requests) == 2
     assert SECRET not in json.dumps([selected, result]) + caplog.text + capsys.readouterr().out
     for file in config.state_path.parent.glob(config.state_path.name + "*"):
         assert SECRET.encode() not in file.read_bytes()

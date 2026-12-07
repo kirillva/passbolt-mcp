@@ -8,7 +8,7 @@ import logging
 
 import pytest
 
-from zai_passbolt.adapter import PassboltAdapter
+from zai_passbolt.adapter import V5_DEFAULT_RESOURCE_TYPE_ID, PassboltAdapter
 from zai_passbolt.readiness import _TRACE, log_probe_failure, probe_step, readiness_trace
 from zai_passbolt.transport import ProviderResponseError
 
@@ -37,6 +37,7 @@ class Http:
                 return {"body": "invalid"}
             item = {
                 "id": RESOURCE,
+                "resource_type_id": V5_DEFAULT_RESOURCE_TYPE_ID,
                 "metadata": "metadata",
                 "metadata_key_id": "key",
                 "metadata_key_type": "shared_key",
@@ -65,6 +66,8 @@ class Http:
             if self.failure == "secret_fetch":
                 raise ProviderResponseError(SENTINEL)
             return {"body": {} if self.failure == "missing_secret" else {"data": "secret"}}
+        if url.endswith(f"/resources/{RESOURCE}.json"):
+            return {"body": {"resource_type_id": V5_DEFAULT_RESOURCE_TYPE_ID}}
         raise AssertionError("Unexpected endpoint")
 
 

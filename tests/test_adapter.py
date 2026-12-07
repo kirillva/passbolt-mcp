@@ -13,6 +13,9 @@ import pytest
 
 from zai_passbolt.adapter import (
     METADATA_PRIVATE_KEY_OBJECT_TYPE,
+    V4_PASSWORD_STRING_RESOURCE_TYPE_ID,
+    V5_DEFAULT_RESOURCE_TYPE_ID,
+    V5_PASSWORD_STRING_RESOURCE_TYPE_ID,
     PassboltAccessPolicy,
     PassboltAdapter,
     PassboltSinkDispatcher,
@@ -589,7 +592,7 @@ class CanaryAdapter(PassboltAdapter):
         assert path == "/resources.json"
         return [{"id": str(uuid4()), "name": "legacy"}]
 
-    async def _secret_payload(self, resource_id: str) -> dict[str, Any]:
+    async def _secret_payload(self, resource_id: str, **_kwargs: Any) -> dict[str, Any]:
         assert resource_id
         return {"password": "memory-only-canary"}
 
@@ -739,12 +742,18 @@ class CreateAdapter(PassboltAdapter):
             sealed_ref_dir=sealed_dir,
         )
         self.payload: dict[str, Any] | None = None
+        self.plaintext: str | None = None
         self.fail = False
         self.share_calls = 0
 
     async def _metadata_key(self, key_id: str | None = None) -> dict[str, str]:
         assert key_id is None
         return {"id": "metadata-key", "fingerprint": "E" * 40}
+
+    async def _encrypt_text(self, plaintext: str, recipient: str) -> str:
+        assert recipient
+        self.plaintext = plaintext
+        return "armored-secret"
 
     async def _encrypt_json(self, value: Any, recipient: str) -> str:
         assert recipient
@@ -767,18 +776,23 @@ class CreateAdapter(PassboltAdapter):
 
 @pytest.mark.asyncio
 async def test_create_v4_writes_plaintext_fields_and_one_self_secret(tmp_path: Path) -> None:
+    sealed = tmp_path / "sealed-v4"
+    sealed.write_text("v4-password-value", encoding="utf-8")
+    sealed.chmod(0o600)
     adapter = CreateAdapter(tmp_path)
 
     result = await adapter.create_resource(
         name="Legacy entry",
         uri="postgresql://db.example:5432/app",
         username="app",
-        secret_source={"kind": "server_generated", "length": 24},
+        secret_source={"kind": "sealed_ref", "ref": sealed.name},
         description="note",
         resource_type="v4-default",
     )
 
     assert result == {"resource_id": "22222222-2222-4222-8222-222222222222", "created": True}
+    # password-string takes the password text itself, not a {"password": ...} envelope.
+    assert adapter.plaintext == "v4-password-value"
     payload = adapter.payload or {}
     assert payload["name"] == "Legacy entry"
     assert payload["username"] == "app"
@@ -790,6 +804,26 @@ async def test_create_v4_writes_plaintext_fields_and_one_self_secret(tmp_path: P
     # No v5 envelope at all: that is what keeps the record editable without metadata keys.
     for key in ("metadata", "metadata_key_id", "metadata_key_type", "resource_type_id"):
         assert key not in payload
+
+
+@pytest.mark.asyncio
+async def test_create_v4_stores_a_json_looking_password_as_text(tmp_path: Path) -> None:
+    """The password is opaque text: JSON syntax in it is not a secret envelope."""
+    sealed = tmp_path / "sealed-json-v4"
+    sealed.write_text('{"password":"not-an-envelope"}', encoding="utf-8")
+    sealed.chmod(0o600)
+    adapter = CreateAdapter(tmp_path)
+
+    await adapter.create_resource(
+        name="Legacy entry",
+        uri="https://example.com/login",
+        username="app",
+        secret_source={"kind": "sealed_ref", "ref": sealed.name},
+        resource_type="v4-default",
+    )
+
+    assert adapter.plaintext == '{"password":"not-an-envelope"}'
+    assert not sealed.exists()
 
 
 @pytest.mark.asyncio
@@ -1044,7 +1078,7 @@ class ShareAdapter(RecipientAdapter):
         assert groups and not users and permission == "read"
         return [{"aro": "Group", "aro_foreign_key": groups[0], "type": 1}]
 
-    async def _secret_payload(self, resource_id: str) -> dict[str, Any]:
+    async def _secret_payload(self, resource_id: str, **_kwargs: Any) -> dict[str, Any]:
         assert resource_id == "44444444-4444-4444-8444-444444444444"
         return {"password": "memory-only"}
 
@@ -1090,7 +1124,7 @@ async def test_share_is_noop_when_permission_is_already_applied() -> None:
                 ],
             }
 
-        async def _secret_payload(self, resource_id: str) -> dict[str, Any]:
+        async def _secret_payload(self, resource_id: str, **_kwargs: Any) -> dict[str, Any]:
             raise AssertionError(f"secret must not be decrypted for applied permission {resource_id}")
 
     adapter = AlreadySharedAdapter()
@@ -1353,3 +1387,57 @@ def test_sink_environment_keeps_windows_system_roots(monkeypatch):
     assert environment["TEMP"] == r"C:\Temp"
     assert environment["LANG"] == "C.UTF-8"
     assert environment["PATH"] == os.environ.get("PATH", "")
+
+
+SECRET_RESOURCE_ID = "11111111-1111-4111-8111-111111111111"
+
+
+class SecretPayloadAdapter(PassboltAdapter):
+    def __init__(self, resource_type_id: str, plaintext: str) -> None:
+        super().__init__("https://passbolt.example", "fixture-token")
+        self.resource_type_id = resource_type_id
+        self.plaintext = plaintext
+        self.type_reads = 0
+
+    async def _request(self, method: str, path: str, **_kwargs: Any) -> Any:
+        assert method == "GET"
+        if path == f"/secrets/resource/{SECRET_RESOURCE_ID}.json":
+            return {"data": "armored-secret"}
+        if path == f"/resources/{SECRET_RESOURCE_ID}.json":
+            self.type_reads += 1
+            return {"resource_type_id": self.resource_type_id}
+        raise AssertionError(path)
+
+    async def _decrypt_text(self, armored: str, **_kwargs: Any) -> str:
+        assert armored == "armored-secret"
+        return self.plaintext
+
+
+@pytest.mark.parametrize(
+    "resource_type_id",
+    [V4_PASSWORD_STRING_RESOURCE_TYPE_ID, V5_PASSWORD_STRING_RESOURCE_TYPE_ID],
+)
+@pytest.mark.asyncio
+async def test_password_string_secret_is_never_parsed_as_json(resource_type_id: str) -> None:
+    literal = '{"password":"this-is-the-password"}'
+    adapter = SecretPayloadAdapter(resource_type_id, literal)
+
+    assert await adapter._secret_payload(SECRET_RESOURCE_ID) == {"password": literal}
+    assert adapter.type_reads == 1
+
+
+@pytest.mark.asyncio
+async def test_password_string_plain_secret_does_not_need_the_resource_type() -> None:
+    adapter = SecretPayloadAdapter(V4_PASSWORD_STRING_RESOURCE_TYPE_ID, "plain-password")
+
+    assert await adapter._secret_payload(SECRET_RESOURCE_ID) == {"password": "plain-password"}
+    assert adapter.type_reads == 0
+
+
+@pytest.mark.asyncio
+async def test_v5_secret_object_is_still_parsed() -> None:
+    value = {"object_type": "PASSBOLT_SECRET_DATA", "password": "p", "description": None}
+    adapter = SecretPayloadAdapter(V5_DEFAULT_RESOURCE_TYPE_ID, json.dumps(value))
+
+    assert await adapter._secret_payload(SECRET_RESOURCE_ID) == value
+    assert adapter.type_reads == 1

@@ -8,7 +8,9 @@ import pytest
 
 from zai_passbolt.adapter import (
     RESOURCE_TYPE_SLUGS,
+    STRING_SECRET_RESOURCE_TYPE_IDS,
     V4_PASSWORD_DESCRIPTION_RESOURCE_TYPE_ID,
+    V4_PASSWORD_STRING_RESOURCE_TYPE_ID,
     V5_DEFAULT_RESOURCE_TYPE_ID,
     V5_PASSWORD_STRING_RESOURCE_TYPE_ID,
     V5_PIN_CODE_RESOURCE_TYPE_ID,
@@ -112,7 +114,7 @@ class VaultAdapter(PassboltAdapter):
             "custom_fields": [],
         }
 
-    async def _secret_payload(self, resource_id: str) -> dict[str, Any]:
+    async def _secret_payload(self, resource_id: str, **_kwargs: Any) -> dict[str, Any]:
         return dict(self.secret)
 
 
@@ -237,7 +239,7 @@ class UpdateVaultAdapter(PassboltAdapter):
         self.secret_source_read = True
         return PASSWORD_FIXTURE, None
 
-    async def _secret_payload(self, resource_id: str) -> dict[str, Any]:
+    async def _secret_payload(self, resource_id: str, **_kwargs: Any) -> dict[str, Any]:
         assert resource_id == PIN_RESOURCE_ID
         self.secret_reads += 1
         return json.loads(json.dumps(self.existing_secret))
@@ -245,7 +247,7 @@ class UpdateVaultAdapter(PassboltAdapter):
     async def _encrypted_secrets_for_resource(
         self, resource: Any, secret_payload: Any
     ) -> list[dict[str, str]]:
-        self.encrypted.append(dict(secret_payload))
+        self.encrypted.append(secret_payload if isinstance(secret_payload, str) else dict(secret_payload))
         return [{"user_id": "service", "data": "armored-secret"}]
 
     async def _request(
@@ -668,23 +670,51 @@ async def test_v4_update_refuses_password_rotation_and_oversized_uris() -> None:
 
 
 async def test_password_string_update_keeps_its_type_and_writes_the_note() -> None:
-    """Passbolt migrated a v4 record to password-string; its metadata still carries the envelope."""
+    """A legacy password-string record can carry a v5 metadata envelope; its type is preserved."""
     metadata = {
         "object_type": "PASSBOLT_RESOURCE_METADATA",
-        "resource_type_id": V5_PASSWORD_STRING_RESOURCE_TYPE_ID,
+        "resource_type_id": V4_PASSWORD_STRING_RESOURCE_TYPE_ID,
         "name": "dev-ws-v-07",
         "username": "postgres",
         "uris": ["postgresql://dev-ws-v-07:443/postgres"],
         "description": None,
         "custom_fields": [],
     }
-    adapter = UpdateVaultAdapter(V5_PASSWORD_STRING_RESOURCE_TYPE_ID, metadata)
+    adapter = UpdateVaultAdapter(V4_PASSWORD_STRING_RESOURCE_TYPE_ID, metadata)
     await adapter.update_resource(
         resource_id=PIN_RESOURCE_ID,
         fields={"description": "databases: postgres, app"},
         expected_modified=MODIFIED,
     )
     [encrypted] = adapter.encrypted
-    assert encrypted["resource_type_id"] == V5_PASSWORD_STRING_RESOURCE_TYPE_ID
+    assert encrypted["resource_type_id"] == V4_PASSWORD_STRING_RESOURCE_TYPE_ID
     assert encrypted["description"] == "databases: postgres, app"
     assert encrypted["uris"] == ["postgresql://dev-ws-v-07:443/postgres"]
+
+
+async def test_password_string_rotation_encrypts_the_password_text() -> None:
+    """A password-string secret is a string on write too, never a {"password": ...} object."""
+    metadata = {
+        "object_type": "PASSBOLT_RESOURCE_METADATA",
+        "resource_type_id": V4_PASSWORD_STRING_RESOURCE_TYPE_ID,
+        "name": "dev-ws-v-07",
+        "username": "postgres",
+        "uris": ["postgresql://dev-ws-v-07:443/postgres"],
+        "description": None,
+        "custom_fields": [],
+    }
+    adapter = UpdateVaultAdapter(V4_PASSWORD_STRING_RESOURCE_TYPE_ID, metadata)
+
+    await adapter.update({"secret_source": {"kind": "server_generated"}})
+
+    assert adapter.encrypted[-1] == PASSWORD_FIXTURE
+    assert adapter.secret_reads == 0
+
+
+def test_string_secret_types_are_the_legacy_and_v5_password_strings() -> None:
+    assert {
+        V4_PASSWORD_STRING_RESOURCE_TYPE_ID,
+        V5_PASSWORD_STRING_RESOURCE_TYPE_ID,
+    } == STRING_SECRET_RESOURCE_TYPE_IDS
+    assert RESOURCE_TYPE_SLUGS[V4_PASSWORD_STRING_RESOURCE_TYPE_ID] == "password-string"
+    assert RESOURCE_TYPE_SLUGS[V5_PASSWORD_STRING_RESOURCE_TYPE_ID] == "v5-password-string"
