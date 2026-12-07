@@ -7,7 +7,7 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and instal
 from the tag; Python 3.12–3.14 is required.
 
 ```sh
-uv tool install "zai-passbolt-mcp[standalone] @ git+https://github.com/kirillva/passbolt-mcp@v0.11.8"
+uv tool install "zai-passbolt-mcp[standalone] @ git+https://github.com/kirillva/passbolt-mcp@v0.11.9"
 passbolt-mcp-setup --directory /absolute/path/to/my-passbolt-settings
 passbolt-mcp --config /absolute/path/to/my-passbolt-settings/mcp.local.json --check-config
 ```

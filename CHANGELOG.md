@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.9
+
+The password field is opaque text again:
+
+- `passbolt_create_resource` writes a legacy v4 `password-string` secret as the password text
+  itself, not as `{"password": ...}`. The JSON wrapper was what appeared in the vault's password
+  field.
+- Secrets of `password-string` types, v4 `669f8c64-...` and v5 `761e5863-...`, are read as text and
+  never parsed as JSON. A JSON-looking password stays literal; records created by older versions
+  are not interpreted or migrated — change their passwords in the vault UI.
+- Password rotation on those types encrypts the password text too, so no write path can put JSON
+  back into the password field.
+
 ## 0.11.8
 
 2026-07-28 MCP clients (for example recent opencode releases) open the
